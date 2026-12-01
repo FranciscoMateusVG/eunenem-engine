@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { EstornoBlock } from "@/components/eunenem/admin/EstornoBlock";
 import JsonViewer from "@/components/eunenem/admin/JsonViewer";
-import LancamentosBlock, {
-  type LancamentoRow,
-} from "@/components/eunenem/admin/LancamentosBlock";
+import type { LancamentoRow } from "@/components/eunenem/admin/LancamentosBlock";
 import { PagamentoWebhookList } from "@/components/eunenem/admin/PagamentoWebhookList";
 import { trpc } from "@/lib/trpc.js";
 
@@ -523,18 +521,11 @@ export function PagamentoCard({
       <ComposicaoAgregadaTable
         agregada={pagamento.intencao.composicaoValoresAggregate}
       />
-      {/* Plan 0015 BC reshape — Financeiro module inline. Sits adjacent to
-          ComposicaoAgregadaTable because they're conceptual partners:
-          composição shows what the contribuinte PAID, lancamentos show
-          what the platform BOOKED. The double-entry discipline reads at
-          a glance even with the multi-item row counts. */}
-      <LancamentosBlock
-        pagamentoStatus={pagamento.status}
-        lancamentos={pagamento.lancamentos}
-      />
+      {/* aperture-aaih2 — the "financeiro · livro do pagamento" block
+          (LancamentosBlock) is intentionally not rendered on this card. */}
       {/* aperture-4uvgf — admin refund action + status (renders only for
           aprovado/estornado pagamentos; both provenances). Sits after the
-          Financeiro block: money data first, money ACTION under it. */}
+          composição: money data first, money ACTION under it. */}
       <EstornoBlock pagamento={pagamento} />
       <ExpandToggle expanded={expanded} onToggle={() => setExpanded((v) => !v)} />
       {expanded && (
