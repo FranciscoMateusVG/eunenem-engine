@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PagamentoCard,
   type PagamentoDTO,
+  valorPagoDaLinha,
 } from '../../../apps/eunenem-server/pages/components/eunenem/admin/PagamentosList.js';
 import { trpc } from '../../../apps/eunenem-server/pages/lib/trpc.js';
 
@@ -34,7 +35,7 @@ const PAGAMENTO = {
         quantidade: 1,
         lineContributionAmountCents: 10_000,
         lineFeeAmountCents: 300,
-        lineReceiverAmountCents: 9_700,
+        lineReceiverAmountCents: 10_000,
       },
       { id: 'item-2', tipo: 'passthrough_surcharge', amountCents: 500 },
     ],
@@ -43,7 +44,7 @@ const PAGAMENTO = {
       totalContributionCents: 10_000,
       totalFeeCents: 300,
       totalSurchargeCents: 500,
-      totalReceiverCents: 9_700,
+      totalReceiverCents: 10_000,
       totalPaidCents: 10_500,
       responsavelTaxa: 'contribuinte',
     },
@@ -108,5 +109,26 @@ describe('admin pagamento detail card (aperture-aaih2)', () => {
     expect(html).toContain('composição agregada');
     expect(html).toContain('estornar pagamento');
     expect(html).toContain('expandir json');
+  });
+
+  it('shows PAGO = contribuição + taxa on the item row when the contribuinte pays the fee', () => {
+    const html = renderCard();
+    const itens = html.slice(
+      html.indexOf('itens do carrinho'),
+      html.indexOf('composição agregada'),
+    );
+
+    // contribuição 100,00 + taxa 3,00 → pago 103,00; recebedor keeps 100,00.
+    expect(itens).toMatch(/103,00<\/span><span[^>]*>pago</);
+    expect(itens).toMatch(/3,00<\/span><span[^>]*>taxa</);
+    expect(itens).toMatch(/100,00<\/span><span[^>]*>recebedor</);
+    // The old CONTRIBUIÇÃO amount column is gone (value-column labels are 9px).
+    expect(itens).not.toMatch(/text-\[9px\][^>]*>contribuição</);
+  });
+
+  it('PAGO is the contribuição alone when the recebedor pays the fee', () => {
+    const line = { lineContributionAmountCents: 10_000, lineFeeAmountCents: 300 };
+    expect(valorPagoDaLinha(line, 'contribuinte')).toBe(10_300);
+    expect(valorPagoDaLinha(line, 'recebedor')).toBe(10_000);
   });
 });

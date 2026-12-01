@@ -513,7 +513,12 @@ export function PagamentoCard({
           plataforma), the surcharge item (when present, cartão path
           only) books 1 — so a 2-contribuição cartão cart produces
           5 lançamentos total, all under the same pagamento header. */}
-      <ItensList items={pagamento.intencao.items} />
+      <ItensList
+        items={pagamento.intencao.items}
+        responsavelTaxa={
+          pagamento.intencao.composicaoValoresAggregate.responsavelTaxa
+        }
+      />
       {/* Plan 0016 Phase 4 — aggregate composição, replaces the pre-0016
           single-row composição. Sits between the per-item breakdown and
           the Financeiro module: "what each line cost" → "what the cart
@@ -715,7 +720,13 @@ function CompactRow({ pagamento }: { pagamento: PagamentoDTO }) {
  * values right-align cleanly across rows even when the contribuição
  * names have wildly different lengths.
  */
-function ItensList({ items }: { items: ReadonlyArray<ItemDTO> }) {
+function ItensList({
+  items,
+  responsavelTaxa,
+}: {
+  items: ReadonlyArray<ItemDTO>;
+  responsavelTaxa: string;
+}) {
   return (
     <div className="border-t border-line pt-4">
       <p className="mb-3 font-mono text-[11px] uppercase tracking-[0.14em] text-ink-soft">
@@ -725,7 +736,10 @@ function ItensList({ items }: { items: ReadonlyArray<ItemDTO> }) {
         {items.map((item) => (
           <li key={item.id}>
             {item.tipo === "contribuicao" ? (
-              <ItemContribuicaoRow item={item} />
+              <ItemContribuicaoRow
+                item={item}
+                responsavelTaxa={responsavelTaxa}
+              />
             ) : (
               <ItemSurchargeRow item={item} />
             )}
@@ -736,7 +750,28 @@ function ItensList({ items }: { items: ReadonlyArray<ItemDTO> }) {
   );
 }
 
-function ItemContribuicaoRow({ item }: { item: ItemContribuicaoDTO }) {
+/**
+ * aperture-aaih2 — what was actually charged for this line. When the
+ * contribuinte pays the fee, the charge is contribuição + taxa (the
+ * recebedor gets the full contribuição); otherwise the fee comes out of
+ * the recebedor's share and the charge is the contribuição alone.
+ */
+export function valorPagoDaLinha(
+  item: Pick<ItemContribuicaoDTO, "lineContributionAmountCents" | "lineFeeAmountCents">,
+  responsavelTaxa: string,
+): number {
+  return responsavelTaxa === "contribuinte"
+    ? item.lineContributionAmountCents + item.lineFeeAmountCents
+    : item.lineContributionAmountCents;
+}
+
+function ItemContribuicaoRow({
+  item,
+  responsavelTaxa,
+}: {
+  item: ItemContribuicaoDTO;
+  responsavelTaxa: string;
+}) {
   const shortId = `${item.idContribuicao.slice(0, 8)}…`;
   // Pre-0016 had no quantidade concept (every item was implicitly × 1);
   // suppress the chip for that common case to keep the row visually
@@ -773,8 +808,8 @@ function ItemContribuicaoRow({ item }: { item: ItemContribuicaoDTO }) {
         </span>
       </div>
       <ItemValueColumn
-        label="contribuição"
-        cents={item.lineContributionAmountCents}
+        label="pago"
+        cents={valorPagoDaLinha(item, responsavelTaxa)}
         emphasis
       />
       <ItemValueColumn label="taxa" cents={item.lineFeeAmountCents} />
