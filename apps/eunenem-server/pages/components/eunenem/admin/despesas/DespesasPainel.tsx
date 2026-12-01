@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { formatBRL } from "@/lib/formatBRL";
 import { barraDespesas, type Completude, completude } from "@/lib/despesasPainel";
 import {
@@ -35,16 +36,16 @@ import type { CoberturaDespesasData, DespesasPainelData } from "./types";
  * Tudo vem de UMA resposta de `admin.despesas.painel`.
  */
 
-type Bucket = DespesasPainelData["kpis"]["mesAtual"];
+export type Bucket = DespesasPainelData["kpis"]["mesAtual"];
 type Contagem = Bucket["cobertura"]["stripe"];
 type Serie = "stripe" | "inter" | "manual" | "total";
 
-const COR_STRIPE = { forte: "bg-coral-pink", clara: "bg-pink-soft" };
-const COR_INTER = { forte: "bg-green-deep", clara: "bg-green" };
+export const COR_STRIPE = { forte: "bg-coral-pink", clara: "bg-pink-soft" };
+export const COR_INTER = { forte: "bg-green-deep", clara: "bg-green" };
 /** Recorrentes/manuais (aperture-0ngn4). */
-const COR_MANUAL = { forte: "bg-lilac-deep", clara: "bg-lilac" };
+export const COR_MANUAL = { forte: "bg-lilac-deep", clara: "bg-lilac" };
 
-function plural(n: number, um: string, varios: string): string {
+export function plural(n: number, um: string, varios: string): string {
   return `${n} ${n === 1 ? um : varios}`;
 }
 
@@ -397,12 +398,21 @@ function RotuloBarra({
   );
 }
 
-export function DespesasPorMes({ meses }: Pick<DespesasPainelData, "meses">) {
+export function DespesasPorMes({
+  meses,
+  selecionado = null,
+  onSelecionar,
+}: Pick<DespesasPainelData, "meses"> & {
+  /** Mês aberto no detalhe ("YYYY-MM"). */
+  selecionado?: string | null;
+  /** aperture-r6725: clicar numa barra abre aquele mês no detalhe. */
+  onSelecionar?: (mes: string) => void;
+}) {
   const maxT = maximo(meses.map((m) => m.totalCents));
   const corrente = meses.at(-1);
   const legenda = `últimos ${meses.length} meses${
     corrente?.parcial ? ` · ${nomeMes(corrente.de)} em andamento` : ""
-  }`;
+  }${onSelecionar ? " · clique num mês para ver o detalhe" : ""}`;
   return (
     <Grafico titulo="Por mês" legenda={legenda} corrente='[data-parcial="true"]'>
       <div className="flex min-w-[860px] flex-col px-2 lg:min-w-0 lg:px-0">
@@ -412,18 +422,11 @@ export function DespesasPorMes({ meses }: Pick<DespesasPainelData, "meses">) {
               m.parcial ? " (parcial)" : ""
             } · ${detalheValores(m)}`;
             const completo = completudeDe(m, "total") === "completo";
-            return (
-              <li
-                key={m.de}
-                data-testid="despesas-mes"
-                data-mes={m.de}
-                data-parcial={m.parcial}
-                data-completo={completo}
-                title={titulo}
-                aria-label={titulo}
-                className="flex min-w-0 flex-1 flex-col items-center justify-end gap-1.5"
-              >
-                <RotuloBarra b={m} curto destaque={m.parcial} />
+            const mes = m.de.slice(0, 7);
+            const ativo = selecionado === mes;
+            const conteudo = (
+              <>
+                <RotuloBarra b={m} curto destaque={m.parcial || ativo} />
                 <Barra
                   barra={barraDespesas(m.stripeCents, m.totalCents, maxT, 80, m.manualCents)}
                   claro={m.parcial}
@@ -432,6 +435,35 @@ export function DespesasPorMes({ meses }: Pick<DespesasPainelData, "meses">) {
                   raio="rounded-t-[3px]"
                   vazia={!completo && m.totalCents === 0}
                 />
+              </>
+            );
+            const coluna = "flex min-w-0 flex-1 flex-col items-center justify-end gap-1.5";
+            return (
+              <li
+                key={m.de}
+                data-testid="despesas-mes"
+                data-mes={m.de}
+                data-parcial={m.parcial}
+                data-completo={completo}
+                data-selecionado={ativo}
+                title={titulo}
+                aria-label={titulo}
+                className={`${coluna} rounded-[4px] ${ativo ? "bg-pink-soft/40" : ""}`}
+              >
+                {onSelecionar ? (
+                  <button
+                    type="button"
+                    data-testid="despesas-mes-selecionar"
+                    aria-pressed={ativo}
+                    aria-label={`Ver despesas de ${nomeMes(m.de)} ${m.de.slice(0, 4)}`}
+                    onClick={() => onSelecionar(mes)}
+                    className={`${coluna} h-full w-full cursor-pointer rounded-[4px] hover:bg-pink-soft/25 focus-visible:outline-2 focus-visible:outline-ink`}
+                  >
+                    {conteudo}
+                  </button>
+                ) : (
+                  conteudo
+                )}
               </li>
             );
           })}
@@ -441,7 +473,9 @@ export function DespesasPorMes({ meses }: Pick<DespesasPainelData, "meses">) {
             <span
               key={m.de}
               className={`min-w-0 flex-1 text-center font-mono text-[11px] ${
-                m.parcial ? "text-ink" : "text-ink-mute"
+                m.parcial || selecionado === m.de.slice(0, 7)
+                  ? "font-semibold text-ink"
+                  : "text-ink-mute"
               }`}
             >
               {rotuloMesCurto(m.de)}
@@ -641,16 +675,34 @@ export function DespesasNotas() {
   );
 }
 
-/** Painel puro: tudo o que vem de UMA resposta de `admin.despesas.painel`. */
-export function DespesasPainel({ data }: { data: DespesasPainelData }) {
+/**
+ * Painel puro: tudo o que vem de UMA resposta de `admin.despesas.painel`.
+ * `detalheMes` (aperture-r6725) entra logo abaixo de "Por mês".
+ */
+export function DespesasPainel({
+  data,
+  mesSelecionado = null,
+  onSelecionarMes,
+  detalheMes = null,
+}: {
+  data: DespesasPainelData;
+  mesSelecionado?: string | null;
+  onSelecionarMes?: (mes: string) => void;
+  detalheMes?: ReactNode;
+}) {
   return (
     <>
       <DespesasAviso diferencaConciliacao={data.diferencaConciliacao} />
       <DespesasKpis kpis={data.kpis} />
       <div className="flex flex-col gap-4">
         <Legenda />
-        <DespesasPorMes meses={data.meses} />
+        <DespesasPorMes
+          meses={data.meses}
+          selecionado={mesSelecionado}
+          {...(onSelecionarMes ? { onSelecionar: onSelecionarMes } : {})}
+        />
       </div>
+      {detalheMes}
       <DespesasSemanasDoMes semanas={data.semanas} mes={data.kpis.mesAtual.de} />
       <DespesasCobertura cobertura={data.cobertura} />
       <DespesasNotas />

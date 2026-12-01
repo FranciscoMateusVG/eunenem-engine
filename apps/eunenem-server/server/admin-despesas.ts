@@ -10,10 +10,22 @@ import {
   type DiaDespesas,
   type ProvedorDespesa,
   type StatusTarifa,
+  type ValoresDespesas,
+  valoresDoIntervalo,
 } from "../pages/lib/despesasPainel.js";
-import { diasManuais, diasRecorrentesRateados } from "../pages/lib/despesasManuais.js";
-import { gradePainel } from "../pages/lib/receitaPainel.js";
-import { addDays, localDateInSaoPaulo, RECEITA_TIMEZONE } from "../pages/lib/receitaPeriodo.js";
+import {
+  cobrancasManuais,
+  diasManuais,
+  diasRecorrentesRateados,
+  type Recorrencia,
+} from "../pages/lib/despesasManuais.js";
+import { gradePainel, type Intervalo } from "../pages/lib/receitaPainel.js";
+import {
+  addDays,
+  addMonthsToMonthStart,
+  localDateInSaoPaulo,
+  RECEITA_TIMEZONE,
+} from "../pages/lib/receitaPeriodo.js";
 import { carregarDespesasManuais } from "./admin-despesas-manuais.js";
 import { emSnapshotDeLeitura } from "./admin-receita.js";
 
@@ -89,6 +101,8 @@ function corte(data: string) {
 function eventosDaJanela(platformId: string, de: string, ate: string) {
   return sql`(
     SELECT
+      e.id,
+      e.payment_id,
       e.provider,
       e.amount_cents,
       e.occurred_at,
@@ -148,6 +162,97 @@ function toStatus(value: string): StatusTarifa {
   return "pending";
 }
 
+/** Tarifas da plataforma somadas por dia local de SP (débito), em [de, ate). */
+async function lerDias(trx: Database, platformId: string, intervalo: Intervalo) {
+  const diasRes = await sql<SomasRow & { dia: string }>`
+    SELECT
+      to_char(e.occurred_at AT TIME ZONE ${sql.lit(RECEITA_TIMEZONE)}, 'YYYY-MM-DD') AS dia,
+      ${SOMAS}
+    FROM ${eventosDaJanela(platformId, intervalo.de, intervalo.ate)} e
+    GROUP BY 1
+    ORDER BY 1
+  `.execute(trx);
+  return diasRes.rows.map(toDia);
+}
+
+/**
+ * Status da tarifa de CADA pagamento elegível, datado pelo dia do pagamento
+ * (SP). Fonte única da cobertura: o painel conta isto por dia; o detalhe do
+ * mês (aperture-r6725) lista os que ainda não têm tarifa.
+ */
+function coberturaPorPagamento(platformId: string, now: Date, interConta: string | null) {
+  return sql`(
+    SELECT
+      p.id AS payment_id,
+      'stripe' AS provedor,
+      to_char(p.criado_em AT TIME ZONE ${sql.lit(RECEITA_TIMEZONE)}, 'YYYY-MM-DD') AS dia,
+      p.criado_em,
+      COALESCE(s.status, 'pending') AS status
+    FROM pagamentos p
+    LEFT JOIN provider_fee_sync s ON s.payment_id = p.id
+    WHERE ${stripeElegivel(platformId)}
+    UNION ALL
+    SELECT
+      p.id AS payment_id,
+      'inter' AS provedor,
+      to_char(p.criado_em AT TIME ZONE ${sql.lit(RECEITA_TIMEZONE)}, 'YYYY-MM-DD') AS dia,
+      p.criado_em,
+      CASE
+        WHEN EXISTS (
+          SELECT 1 FROM provider_fee_events e
+          WHERE e.payment_id = p.id AND e.provider = 'inter'
+        ) THEN 'confirmed'
+        WHEN p.criado_em <= ${now}::timestamptz - interval '72 hours'
+          AND p.intencao_e2e_external_ref ~ '^[A-Za-z0-9]{32}$'
+          AND EXISTS (
+            SELECT 1 FROM provider_fee_inter_scans x
+            WHERE x.account_ref = ${interConta}
+              AND x.day = (p.criado_em AT TIME ZONE ${sql.lit(RECEITA_TIMEZONE)})::date
+              AND x.last_success_at IS NOT NULL AND x.last_reason IS NULL
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM provider_fee_events e
+            WHERE e.provider = 'inter' AND e.account_ref = ${interConta}
+              AND e.matching_ref = p.intencao_e2e_external_ref
+          ) THEN 'no_fee'
+        WHEN EXISTS (
+          SELECT 1 FROM provider_fee_inter_scans x
+          WHERE x.account_ref = ${interConta}
+            AND x.day = (p.criado_em AT TIME ZONE ${sql.lit(RECEITA_TIMEZONE)})::date
+            AND x.attempts >= 8 AND x.last_reason IS NOT NULL
+        ) THEN 'failed'
+        ELSE 'pending'
+      END AS status
+    FROM pagamentos p
+    WHERE ${interElegivel(platformId)}
+  )`;
+}
+
+/** Contagens de cobertura por (provedor, dia, status), desde o início. */
+async function lerCobertura(
+  trx: Database,
+  platformId: string,
+  now: Date,
+  interConta: string | null,
+): Promise<DiaCobertura[]> {
+  const coberturaRes = await sql<{
+    provedor: string;
+    dia: string;
+    status: string;
+    pagamentos: string | number;
+  }>`
+    SELECT c.provedor, c.dia, c.status, COUNT(*) AS pagamentos
+    FROM ${coberturaPorPagamento(platformId, now, interConta)} c
+    GROUP BY c.provedor, c.dia, c.status
+  `.execute(trx);
+  return coberturaRes.rows.map((row) => ({
+    dia: row.dia,
+    provedor: toProvedor(row.provedor),
+    status: toStatus(row.status),
+    pagamentos: naoNegativo(row.pagamentos, "cobertura.pagamentos"),
+  }));
+}
+
 export interface CoberturaDespesas {
   /** Todos os elegíveis desde `desde` (a coleta começa aí). */
   readonly desdeInicio: ContagemCobertura;
@@ -200,15 +305,7 @@ export async function loadDespesasPainel(
   const { janela } = grade;
 
   return emSnapshotDeLeitura(db, async (trx, snapshotAt) => {
-    const diasRes = await sql<SomasRow & { dia: string }>`
-      SELECT
-        to_char(e.occurred_at AT TIME ZONE ${sql.lit(RECEITA_TIMEZONE)}, 'YYYY-MM-DD') AS dia,
-        ${SOMAS}
-      FROM ${eventosDaJanela(platformId, janela.de, janela.ate)} e
-      GROUP BY 1
-      ORDER BY 1
-    `.execute(trx);
-    const dias = diasRes.rows.map(toDia);
+    const dias = await lerDias(trx, platformId, janela);
 
     const totalRes = await sql<SomasRow>`
       SELECT ${SOMAS} FROM ${eventosDaJanela(platformId, janela.de, janela.ate)} e
@@ -216,64 +313,7 @@ export async function loadDespesasPainel(
     const total = totalRes.rows[0];
     if (!total) throw new Error("admin_despesas_total_sem_linha");
 
-    const coberturaRes = await sql<{
-      provedor: string;
-      dia: string;
-      status: string;
-      pagamentos: string | number;
-    }>`
-      WITH stripe AS (
-        SELECT
-          to_char(p.criado_em AT TIME ZONE ${sql.lit(RECEITA_TIMEZONE)}, 'YYYY-MM-DD') AS dia,
-          COALESCE(s.status, 'pending') AS status
-        FROM pagamentos p
-        LEFT JOIN provider_fee_sync s ON s.payment_id = p.id
-        WHERE ${stripeElegivel(platformId)}
-      ),
-      inter AS (
-        SELECT
-          to_char(p.criado_em AT TIME ZONE ${sql.lit(RECEITA_TIMEZONE)}, 'YYYY-MM-DD') AS dia,
-          CASE
-            WHEN EXISTS (
-              SELECT 1 FROM provider_fee_events e
-              WHERE e.payment_id = p.id AND e.provider = 'inter'
-            ) THEN 'confirmed'
-            WHEN p.criado_em <= ${input.now}::timestamptz - interval '72 hours'
-              AND p.intencao_e2e_external_ref ~ '^[A-Za-z0-9]{32}$'
-              AND EXISTS (
-                SELECT 1 FROM provider_fee_inter_scans x
-                WHERE x.account_ref = ${interConta}
-                  AND x.day = (p.criado_em AT TIME ZONE ${sql.lit(RECEITA_TIMEZONE)})::date
-                  AND x.last_success_at IS NOT NULL AND x.last_reason IS NULL
-              )
-              AND NOT EXISTS (
-                SELECT 1 FROM provider_fee_events e
-                WHERE e.provider = 'inter' AND e.account_ref = ${interConta}
-                  AND e.matching_ref = p.intencao_e2e_external_ref
-              ) THEN 'no_fee'
-            WHEN EXISTS (
-              SELECT 1 FROM provider_fee_inter_scans x
-              WHERE x.account_ref = ${interConta}
-                AND x.day = (p.criado_em AT TIME ZONE ${sql.lit(RECEITA_TIMEZONE)})::date
-                AND x.attempts >= 8 AND x.last_reason IS NOT NULL
-            ) THEN 'failed'
-            ELSE 'pending'
-          END AS status
-        FROM pagamentos p
-        WHERE ${interElegivel(platformId)}
-      )
-      SELECT 'stripe' AS provedor, dia, status, COUNT(*) AS pagamentos
-      FROM stripe GROUP BY dia, status
-      UNION ALL
-      SELECT 'inter' AS provedor, dia, status, COUNT(*) AS pagamentos
-      FROM inter GROUP BY dia, status
-    `.execute(trx);
-    const diasCobertura: DiaCobertura[] = coberturaRes.rows.map((row) => ({
-      dia: row.dia,
-      provedor: toProvedor(row.provedor),
-      status: toStatus(row.status),
-      pagamentos: naoNegativo(row.pagamentos, "cobertura.pagamentos"),
-    }));
+    const diasCobertura = await lerCobertura(trx, platformId, input.now, interConta);
     const cadastros = await carregarDespesasManuais(trx, platformId);
     const intervaloReal = {
       de: janela.de,
@@ -334,6 +374,191 @@ export async function loadDespesasPainel(
           naoNegativo(total.nao_vinculadas, "total.nao_vinculadas") -
           agregado.somaDosDias.naoVinculadasCents,
       },
+    };
+  });
+}
+
+// ────────────────────────────────────────────────────────────────────
+//  Detalhe de um mês (aperture-r6725)
+// ────────────────────────────────────────────────────────────────────
+
+export class DespesasMesFuturo extends Error {}
+
+/** Uma tarifa observada, datada pelo débito (dia local de SP). */
+export interface TarifaDoMes {
+  readonly id: string;
+  readonly provedor: ProvedorDespesa;
+  readonly dia: string;
+  readonly ocorridaEm: Date;
+  readonly valorCents: number;
+  /** Null só nas não vinculadas. */
+  readonly idPagamento: string | null;
+  /** Dia (SP) do pagamento vinculado. */
+  readonly pagamentoDia: string | null;
+}
+
+/** Pagamento do mês (pela data do pagamento) cuja tarifa não foi observada. */
+export interface PagamentoSemTarifa {
+  readonly idPagamento: string;
+  readonly dia: string;
+  readonly criadoEm: Date;
+  readonly status: Exclude<StatusTarifa, "confirmed">;
+}
+
+export interface CobrancaManualDoMes {
+  readonly despesaId: string;
+  readonly nome: string;
+  readonly categoria: string | null;
+  readonly recorrencia: Recorrencia;
+  readonly dia: string;
+  readonly valorCents: number;
+  readonly nota: string | null;
+}
+
+export interface DespesasDoMes {
+  readonly snapshotAt: Date;
+  readonly hoje: string;
+  /** "YYYY-MM". */
+  readonly mes: string;
+  /** Primeiro mês com dado possível e o mês corrente, "YYYY-MM". */
+  readonly limites: { readonly primeiroMes: string; readonly ultimoMes: string };
+  /** O mesmo cálculo da barra "Por mês" (e do card, no mês corrente). */
+  readonly resumo: Intervalo & ValoresDespesas;
+  readonly stripe: {
+    readonly tarifas: readonly TarifaDoMes[];
+    readonly semTarifa: readonly PagamentoSemTarifa[];
+  };
+  readonly inter: {
+    readonly tarifas: readonly TarifaDoMes[];
+    readonly semTarifa: readonly PagamentoSemTarifa[];
+  };
+  readonly manuais: readonly CobrancaManualDoMes[];
+  /** Fora do total, como no painel. */
+  readonly naoVinculadas: readonly TarifaDoMes[];
+}
+
+/**
+ * Despesas de UM mês, discriminadas. LEITURA PURA, no mesmo snapshot.
+ *
+ * O resumo reaproveita os leitores do painel (`lerDias`, `lerCobertura`,
+ * `diasManuais`) e o mesmo `valoresDoIntervalo`: é o número da barra do mês.
+ * Os itens vêm das MESMAS fontes (`eventosDaJanela`, `coberturaPorPagamento`,
+ * `cobrancasManuais`), por isso somam exatamente o resumo.
+ */
+export async function loadDespesasDoMes(
+  db: Database,
+  input: {
+    readonly platformId: string;
+    readonly now: Date;
+    readonly interAccountRef: string | null;
+    /** "YYYY-MM". */
+    readonly mes: string;
+  },
+): Promise<DespesasDoMes> {
+  const { platformId, mes } = input;
+  const interConta = input.interAccountRef;
+  const hoje = localDateInSaoPaulo(input.now);
+  const ultimoMes = hoje.slice(0, 7);
+  if (mes > ultimoMes) throw new DespesasMesFuturo("mes_futuro");
+  const intervalo = { de: `${mes}-01`, ate: addMonthsToMonthStart(`${mes}-01`, 1) };
+  // Cobrança manual futura ainda não é despesa (mesma regra do painel).
+  const amanha = addDays(hoje, 1);
+  const intervaloManual = {
+    de: intervalo.de,
+    ate: amanha < intervalo.ate ? amanha : intervalo.ate,
+  };
+
+  return emSnapshotDeLeitura(db, async (trx, snapshotAt) => {
+    const dias = await lerDias(trx, platformId, intervalo);
+    const diasCobertura = await lerCobertura(trx, platformId, input.now, interConta);
+    const cadastros = await carregarDespesasManuais(trx, platformId);
+    const cobrancas = cobrancasManuais(cadastros, intervaloManual);
+    const manuais = diasManuais(cadastros, intervaloManual);
+    const resumo = valoresDoIntervalo(intervalo, dias, diasCobertura, manuais);
+
+    const tarifasRes = await sql<{
+      id: string;
+      provider: string;
+      amount_cents: string | number;
+      occurred_at: Date;
+      payment_id: string | null;
+      vinculada: boolean;
+      dia: string;
+      pagamento_dia: string | null;
+    }>`
+      SELECT
+        e.id, e.provider, e.amount_cents, e.occurred_at, e.payment_id, e.vinculada,
+        to_char(e.occurred_at AT TIME ZONE ${sql.lit(RECEITA_TIMEZONE)}, 'YYYY-MM-DD') AS dia,
+        to_char(p.criado_em AT TIME ZONE ${sql.lit(RECEITA_TIMEZONE)}, 'YYYY-MM-DD')
+          AS pagamento_dia
+      FROM ${eventosDaJanela(platformId, intervalo.de, intervalo.ate)} e
+      LEFT JOIN pagamentos p ON p.id = e.payment_id
+      ORDER BY e.occurred_at, e.id
+    `.execute(trx);
+    const tarifas: TarifaDoMes[] = tarifasRes.rows.map((r) => ({
+      id: r.id,
+      provedor: toProvedor(r.provider),
+      dia: r.dia,
+      ocorridaEm: new Date(r.occurred_at),
+      valorCents: naoNegativo(r.amount_cents, "item.amount_cents"),
+      idPagamento: r.vinculada ? r.payment_id : null,
+      pagamentoDia: r.vinculada ? r.pagamento_dia : null,
+    }));
+
+    const semTarifaRes = await sql<{
+      payment_id: string;
+      provedor: string;
+      dia: string;
+      criado_em: Date;
+      status: string;
+    }>`
+      SELECT c.payment_id, c.provedor, c.dia, c.criado_em, c.status
+      FROM ${coberturaPorPagamento(platformId, input.now, interConta)} c
+      WHERE c.status <> 'confirmed' AND c.dia >= ${intervalo.de} AND c.dia < ${intervalo.ate}
+      ORDER BY c.criado_em, c.payment_id
+    `.execute(trx);
+    const semTarifa = semTarifaRes.rows.map((r) => {
+      const status = toStatus(r.status);
+      if (status === "confirmed") throw new Error("admin_despesas_mes_status_invalido");
+      return {
+        provedor: toProvedor(r.provedor),
+        item: {
+          idPagamento: r.payment_id,
+          dia: r.dia,
+          criadoEm: new Date(r.criado_em),
+          status,
+        } satisfies PagamentoSemTarifa,
+      };
+    });
+
+    const inicios = cadastros
+      .map((d) => d.inicio ?? d.data)
+      .filter((d): d is string => d !== null);
+    const primeiroMes = [DESPESAS_DESDE, ...inicios].sort()[0]?.slice(0, 7) ?? ultimoMes;
+
+    const doProvedor = (provedor: ProvedorDespesa) => ({
+      tarifas: tarifas.filter((t) => t.idPagamento !== null && t.provedor === provedor),
+      semTarifa: semTarifa.filter((s) => s.provedor === provedor).map((s) => s.item),
+    });
+
+    return {
+      snapshotAt,
+      hoje,
+      mes,
+      limites: { primeiroMes: primeiroMes < ultimoMes ? primeiroMes : ultimoMes, ultimoMes },
+      resumo,
+      stripe: doProvedor("stripe"),
+      inter: doProvedor("inter"),
+      manuais: cobrancas.map((c) => ({
+        despesaId: c.despesa.id,
+        nome: c.despesa.nome,
+        categoria: c.despesa.categoria,
+        recorrencia: c.despesa.recorrencia,
+        dia: c.dia,
+        valorCents: c.valorCents,
+        nota: c.nota,
+      })),
+      naoVinculadas: tarifas.filter((t) => t.idPagamento === null),
     };
   });
 }

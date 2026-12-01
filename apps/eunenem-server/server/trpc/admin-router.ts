@@ -103,7 +103,12 @@ import {
   isLocalDate,
   localDateInSaoPaulo,
 } from "../../pages/lib/receitaPeriodo.js";
-import { type CoberturaDespesas, loadDespesasPainel } from "../admin-despesas.js";
+import {
+  type CoberturaDespesas,
+  DespesasMesFuturo,
+  loadDespesasDoMes,
+  loadDespesasPainel,
+} from "../admin-despesas.js";
 import type { Database } from "../../../../src/adapters/database.js";
 import {
   InvalidCaixaPeriodoError,
@@ -5134,6 +5139,51 @@ const DespesasPainelSchema = z.object({
   }),
 });
 
+/** Detalhe de um mês (aperture-r6725): itens + o mesmo resumo da barra. */
+const TarifaDoMesSchema = z.object({
+  id: z.string(),
+  provedor: z.enum(["stripe", "inter"]),
+  dia: LocalDateSchema,
+  ocorridaEm: z.string().datetime(),
+  valorCents: z.number().int().nonnegative(),
+  idPagamento: z.string().nullable(),
+  pagamentoDia: LocalDateSchema.nullable(),
+});
+
+const PagamentoSemTarifaSchema = z.object({
+  idPagamento: z.string(),
+  dia: LocalDateSchema,
+  criadoEm: z.string().datetime(),
+  status: z.enum(["pending", "failed", "no_fee"]),
+});
+
+const ProvedorDoMesSchema = z.object({
+  tarifas: z.array(TarifaDoMesSchema),
+  semTarifa: z.array(PagamentoSemTarifaSchema),
+});
+
+const DespesasDoMesSchema = z.object({
+  snapshotAt: z.string().datetime(),
+  hoje: LocalDateSchema,
+  mes: MesSchema,
+  limites: z.object({ primeiroMes: MesSchema, ultimoMes: MesSchema }),
+  resumo: DespesasIntervaloSchema,
+  stripe: ProvedorDoMesSchema,
+  inter: ProvedorDoMesSchema,
+  manuais: z.array(
+    z.object({
+      despesaId: z.string(),
+      nome: z.string(),
+      categoria: z.string().nullable(),
+      recorrencia: z.enum(["mensal", "unica"]),
+      dia: LocalDateSchema,
+      valorCents: z.number().int().nonnegative(),
+      nota: z.string().nullable(),
+    }),
+  ),
+  naoVinculadas: z.array(TarifaDoMesSchema),
+});
+
 function toCoberturaDTO(
   cobertura: CoberturaDespesas,
 ): z.infer<typeof CoberturaDespesasSchema> {
@@ -5341,6 +5391,45 @@ const despesasRouter = t.router({
       diferencaConciliacao: painel.diferencaConciliacao,
     };
   }),
+  /** Um mês discriminado (aperture-r6725). Leitura pura. */
+  mes: adminProcedure
+    .input(z.object({ mes: MesSchema }))
+    .output(DespesasDoMesSchema)
+    .query(async ({ ctx, input }) => {
+      let d: Awaited<ReturnType<typeof loadDespesasDoMes>>;
+      try {
+        d = await loadDespesasDoMes(ctx.deps.db, {
+          platformId: ID_PLATAFORMA_EUNENEM,
+          now: ctx.deps.clock(),
+          interAccountRef: ctx.deps.interFeeAccountRef,
+          mes: input.mes,
+        });
+      } catch (error: unknown) {
+        if (error instanceof DespesasMesFuturo) {
+          throw new TRPCError({ code: "BAD_REQUEST", message: "mes_futuro" });
+        }
+        throw error;
+      }
+      const tarifa = (t: (typeof d.naoVinculadas)[number]) => ({
+        ...t,
+        ocorridaEm: t.ocorridaEm.toISOString(),
+      });
+      const provedor = (p: typeof d.stripe) => ({
+        tarifas: p.tarifas.map(tarifa),
+        semTarifa: p.semTarifa.map((s) => ({ ...s, criadoEm: s.criadoEm.toISOString() })),
+      });
+      return {
+        snapshotAt: d.snapshotAt.toISOString(),
+        hoje: d.hoje,
+        mes: d.mes,
+        limites: d.limites,
+        resumo: d.resumo,
+        stripe: provedor(d.stripe),
+        inter: provedor(d.inter),
+        manuais: [...d.manuais],
+        naoVinculadas: d.naoVinculadas.map(tarifa),
+      };
+    }),
 });
 
 /* ─────────────────────────────────────────────────────────────────────────

@@ -112,26 +112,53 @@ export function datasDeCobranca(d: DespesaManual, intervalo: Intervalo): string[
   return datas;
 }
 
+/** Uma cobrança manual: uma ocorrência de uma despesa num dia local de SP. */
+export interface CobrancaManual {
+  readonly despesa: DespesaManual;
+  readonly dia: string;
+  readonly valorCents: number;
+  /** Nota da correção vigente daquela cobrança; null = valor previsto. */
+  readonly nota: string | null;
+}
+
+/**
+ * Cada cobrança de cada despesa dentro de [de, ate), por dia e na ordem do
+ * cadastro. Fonte única: `diasManuais` (o painel) é a soma disto por dia.
+ */
+export function cobrancasManuais(
+  despesas: readonly DespesaManual[],
+  intervalo: Intervalo,
+): CobrancaManual[] {
+  const cobrancas: CobrancaManual[] = [];
+  for (const despesa of despesas) {
+    for (const dia of datasDeCobranca(despesa, intervalo)) {
+      const valorCents = valorDaCobranca(despesa, dia);
+      if (valorCents === null) continue;
+      let nota: string | null = null;
+      for (const a of despesa.ajustes ?? []) {
+        if (a.competencia === dia) nota = a.nota;
+      }
+      cobrancas.push({ despesa, dia, valorCents, nota });
+    }
+  }
+  // Estável: mesmo dia mantém a ordem do cadastro.
+  return cobrancas.sort((a, b) => (a.dia < b.dia ? -1 : a.dia > b.dia ? 1 : 0));
+}
+
 /** Soma as ocorrências de todas as despesas por dia, dentro de [de, ate). */
 export function diasManuais(
   despesas: readonly DespesaManual[],
   intervalo: Intervalo,
 ): DiaManual[] {
   const porDia = new Map<string, { manualCents: number; ocorrencias: number }>();
-  for (const d of despesas) {
-    for (const dia of datasDeCobranca(d, intervalo)) {
-      const valor = valorDaCobranca(d, dia);
-      if (valor === null) continue;
-      const atual = porDia.get(dia) ?? { manualCents: 0, ocorrencias: 0 };
-      porDia.set(dia, {
-        manualCents: atual.manualCents + valor,
-        ocorrencias: atual.ocorrencias + 1,
-      });
-    }
+  for (const c of cobrancasManuais(despesas, intervalo)) {
+    const atual = porDia.get(c.dia) ?? { manualCents: 0, ocorrencias: 0 };
+    porDia.set(c.dia, {
+      manualCents: atual.manualCents + c.valorCents,
+      ocorrencias: atual.ocorrencias + 1,
+    });
   }
-  return [...porDia.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([dia, v]) => ({ dia, ...v }));
+  return [...porDia.entries()].map(([dia, v]) => ({ dia, ...v }));
 }
 
 const PERIODICIDADES: Readonly<Record<number, string>> = {
