@@ -89,7 +89,11 @@ function dentro(dia: string, intervalo: Intervalo): boolean {
   return dia >= intervalo.de && dia < intervalo.ate;
 }
 
-function valoresDe<T extends Intervalo>(
+/**
+ * Valores de UM intervalo: o mesmo cálculo de cada barra/KPI do painel.
+ * Exportado para o detalhe do mês (aperture-r6725) não ter outra conta.
+ */
+export function valoresDoIntervalo<T extends Intervalo>(
   intervalo: T,
   dias: readonly DiaDespesas[],
   cobertura: readonly DiaCobertura[],
@@ -151,9 +155,9 @@ export function agregarDespesas(
     if (!dentro(m.dia, grade.janela)) throw new Error("despesas_painel_dia_fora_da_janela");
     manualCents += m.manualCents;
   }
-  const v = <T extends Intervalo>(i: T) => valoresDe(i, dias, cobertura, manuais);
+  const v = <T extends Intervalo>(i: T) => valoresDoIntervalo(i, dias, cobertura, manuais);
   const semanal = <T extends Intervalo>(i: T) => ({
-    ...valoresDe(i, dias, cobertura, semanaManuais),
+    ...valoresDoIntervalo(i, dias, cobertura, semanaManuais),
     metaRecorrenteCents: metas.filter(m => dentro(m.dia, i)).reduce((s, m) => s + m.manualCents, 0),
   });
   return {

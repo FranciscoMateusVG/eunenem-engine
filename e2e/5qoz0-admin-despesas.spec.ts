@@ -268,6 +268,18 @@ test('5qoz0: Despesas — KPIs por provedor, cobertura pendente e não vinculada
         ).toHaveAttribute('data-completo', 'false');
         expect(hoje >= mes.de).toBe(true);
 
+        // r6725: detalhe do mês corrente = mesmo total do card; clicar numa
+        // barra de "Por mês" troca o mês do detalhe e a URL (?mes=).
+        const detalheMes = page.getByTestId('despesas-mes-detalhe');
+        await expect(detalheMes).toHaveAttribute('data-mes', hoje.slice(0, 7));
+        await expect(detalheMes.getByTestId('despesas-mes-total')).toContainText(brl(566));
+        await expect(detalheMes.getByTestId('despesas-mes-tarifa').first()).toBeVisible();
+        await page.getByTestId('despesas-mes-selecionar').nth(10).click();
+        await expect(page).toHaveURL(/[?&]mes=\d{4}-\d{2}/);
+        await expect(detalheMes).not.toHaveAttribute('data-mes', hoje.slice(0, 7));
+        await page.getByTestId('despesas-mes-atual').click();
+        await expect(detalheMes).toHaveAttribute('data-mes', hoje.slice(0, 7));
+
         // q1w45: real form -> HTTP -> PG; cancel is inert, confirm soft-deletes.
         const form = page.getByTestId('despesas-manuais-form');
         await form.getByLabel('Única', { exact: true }).check();

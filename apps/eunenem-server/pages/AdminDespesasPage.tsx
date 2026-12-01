@@ -1,3 +1,5 @@
+import { keepPreviousData } from "@tanstack/react-query";
+import { useCallback, useEffect, useState } from "react";
 import { AdminShell } from "@/components/eunenem/admin/AdminShell";
 import { PagamentosTabs } from "@/components/eunenem/admin/PagamentosTabs";
 import {
@@ -8,6 +10,8 @@ import {
   DespesasManuaisLista,
   FormDespesaManual,
 } from "@/components/eunenem/admin/despesas/DespesasManuais";
+import { DespesasDoMes } from "@/components/eunenem/admin/despesas/DespesasDoMes";
+import { mesDespesasFromSearch, searchComMes } from "@/lib/despesasMes";
 import { trpc } from "@/lib/trpc.js";
 
 /**
@@ -20,9 +24,33 @@ import { trpc } from "@/lib/trpc.js";
  *
  * Tarifas: LEITURA PURA, nenhuma chamada a provedor. A única escrita é o
  * cadastro de despesas recorrentes/manuais (aperture-0ngn4), abaixo do painel.
+ *
+ * aperture-r6725: "Despesas de <mês>" discrimina um mês (cada tarifa, cada
+ * pagamento sem tarifa, cada cobrança manual). O mês vive na query string
+ * (`?mes=YYYY-MM`, lido no cliente depois de hidratar); clicar numa barra de
+ * "Por mês" ou usar ‹ › troca o mês.
  */
 export function AdminDespesasPage() {
   const query = trpc.admin.despesas.painel.useQuery(undefined, { staleTime: 30_000 });
+  const [mes, setMes] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMes(mesDespesasFromSearch(window.location.search, new Date()));
+  }, []);
+
+  const selecionarMes = useCallback((proximo: string) => {
+    setMes(proximo);
+    window.history.replaceState(
+      window.history.state,
+      "",
+      `${window.location.pathname}${searchComMes(window.location.search, proximo)}`,
+    );
+  }, []);
+
+  const detalhe = trpc.admin.despesas.mes.useQuery(
+    { mes: mes ?? "2000-01" },
+    { enabled: mes !== null, staleTime: 30_000, placeholderData: keepPreviousData },
+  );
 
   return (
     <AdminShell
@@ -54,7 +82,33 @@ export function AdminDespesasPage() {
           </p>
         ) : null}
 
-        {!query.error && query.data ? <DespesasPainel data={query.data} /> : null}
+        {!query.error && query.data ? (
+          <DespesasPainel
+            data={query.data}
+            mesSelecionado={mes}
+            onSelecionarMes={selecionarMes}
+            detalheMes={
+              detalhe.error ? (
+                <div
+                  role="alert"
+                  className="rounded-md border border-red-200 bg-red-50 p-4 text-red-800"
+                >
+                  Não foi possível carregar as despesas do mês. {detalhe.error.message}
+                </div>
+              ) : detalhe.data ? (
+                <DespesasDoMes
+                  data={detalhe.data}
+                  onMudarMes={selecionarMes}
+                  atualizando={detalhe.isPlaceholderData}
+                />
+              ) : (
+                <p role="status" className="font-mono text-[12px] text-ink-mute">
+                  carregando o mês…
+                </p>
+              )
+            }
+          />
+        ) : null}
 
         {query.data ? <DespesasManuaisSecao hoje={query.data.hoje} /> : null}
       </section>
@@ -71,6 +125,7 @@ function DespesasManuaisSecao({ hoje }: { hoje: string }) {
       await Promise.all([
         utils.admin.despesas.manuais.listar.invalidate(),
         utils.admin.despesas.painel.invalidate(),
+        utils.admin.despesas.mes.invalidate(),
         utils.admin.receita.painel.invalidate(),
       ]);
     },
