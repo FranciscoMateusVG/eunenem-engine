@@ -14,6 +14,8 @@
  * limpa do saldo continua visível (nunca vira zero silencioso).
  */
 
+import { createHash } from 'node:crypto';
+
 export type FamiliaLegado = 'antiga' | 'nova';
 
 export interface PagamentoLegado {
@@ -86,6 +88,12 @@ export interface ResumoBeneficiario {
   readonly transferidoLegadoCents: number;
   readonly emRevisao: boolean;
   readonly motivos: readonly string[];
+  /**
+   * Hash of everything money-relevant for this profile (payments, requests,
+   * links, classes, values) — not names or bank data. A baixa booked on a
+   * snapshot whose fingerprint differs from the active one needs reconciliation.
+   */
+  readonly fingerprintFinanceiro: string;
 }
 
 export interface SnapshotClassificado {
@@ -303,12 +311,13 @@ export function classificarSnapshot(input: {
       disponivel: number;
       transferido: number;
       motivos: Set<string>;
+      financeiro: string[];
     }
   >();
   const get = (profileId: number) => {
     let a = acc.get(profileId);
     if (!a) {
-      a = { bruto: 0, solicitado: 0, disponivel: 0, transferido: 0, motivos: new Set() };
+      a = { bruto: 0, solicitado: 0, disponivel: 0, transferido: 0, motivos: new Set(), financeiro: [] };
       acc.set(profileId, a);
     }
     return a;
@@ -317,6 +326,10 @@ export function classificarSnapshot(input: {
     if (p.profileId === null) continue;
     const a = get(p.profileId);
     for (const m of p.motivos) a.motivos.add(m);
+    const pedidosDoItem = [...(pedidosDoPagamento.get(chave(p.familia, p.id)) ?? [])].sort().join(',');
+    a.financeiro.push(
+      ['P', p.familia, p.id, p.paymentStatus, p.paymentType, p.classe, p.brutoCents, p.liquidoCents, p.amountPaid, pedidosDoItem].join('|'),
+    );
     if (p.classe === 'disponivel_nao_solicitado') {
       a.disponivel += p.liquidoCents;
       a.bruto += p.brutoCents;
@@ -328,6 +341,7 @@ export function classificarSnapshot(input: {
   for (const pd of pedidosClassificados) {
     const a = get(pd.profileId);
     for (const m of pd.motivos) a.motivos.add(m);
+    a.financeiro.push(['R', pd.familia, pd.id, pd.status, pd.amount, pd.fee, pd.classe].join('|'));
     if (pd.classe === 'solicitado') a.solicitado += pd.liquidoCents;
     if (pd.classe === 'transferido') a.transferido += pd.liquidoCents;
   }
@@ -345,6 +359,7 @@ export function classificarSnapshot(input: {
       transferidoLegadoCents: a.transferido,
       emRevisao: a.motivos.size > 0,
       motivos: [...a.motivos].sort(),
+      fingerprintFinanceiro: createHash('sha256').update(a.financeiro.sort().join('\n')).digest('hex'),
     });
   }
 

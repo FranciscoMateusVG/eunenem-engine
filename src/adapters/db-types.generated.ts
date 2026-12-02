@@ -338,6 +338,7 @@ export interface LegadoBeneficiarios {
   conta_dv: string | null;
   documento: string | null;
   em_revisao: boolean;
+  fingerprint_financeiro: string;
   legacy_profile_id: number;
   liquido_disponivel_cents: Int8;
   liquido_solicitado_cents: Int8;

@@ -65,6 +65,8 @@ const MOTIVOS: Record<string, string> = {
   valores_inconsistentes: "valores do pagamento inconsistentes (negativo, líquido > bruto ou sentinela inválida)",
   item_nao_disponivel_em_pedido: "pedido com item ainda não disponível (aguardando pagamento/liberação)",
   item_inexistente: "pedido aponta para pagamento inexistente",
+  snapshot_mudou_apos_registro:
+    "valores mudaram desde um registro feito em snapshot anterior; reconcilie corrigindo o registro",
   item_estornado_em_pedido: "item estornado dentro de um pedido",
   status_pagamento_desconhecido: "status de pagamento desconhecido",
   pago_parcial: "pago parcialmente (amount_paid > 0)",

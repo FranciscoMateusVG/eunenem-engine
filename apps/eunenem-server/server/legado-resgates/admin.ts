@@ -86,6 +86,16 @@ function saldosCte(snapshotId: string) {
   return sql`
     WITH reg AS (
       SELECT legacy_profile_id, sum(valor_cents) AS registrado FROM legado_baixas GROUP BY legacy_profile_id
+    ), desatualizadas AS (
+      -- Live (never reversed) transfers booked on a snapshot whose money picture for
+      -- this profile differs from the active one: needs explicit reconciliation.
+      SELECT DISTINCT t.legacy_profile_id
+      FROM legado_baixas t
+      LEFT JOIN legado_beneficiarios antes ON antes.snapshot_id = t.snapshot_id AND antes.legacy_profile_id = t.legacy_profile_id
+      LEFT JOIN legado_beneficiarios agora ON agora.snapshot_id = ${snapshotId} AND agora.legacy_profile_id = t.legacy_profile_id
+      WHERE t.tipo = 'transferencia'
+        AND NOT EXISTS (SELECT 1 FROM legado_baixas r WHERE r.reverte_id = t.id)
+        AND antes.fingerprint_financeiro IS DISTINCT FROM agora.fingerprint_financeiro
     ), base AS (
       SELECT s.legacy_profile_id, s.versao, b.snapshot_id IS NOT NULL AS presente,
         coalesce(b.nome, ultimo.nome) AS nome, coalesce(b.nome_responsavel, ultimo.nome_responsavel) AS nome_responsavel,
@@ -94,8 +104,10 @@ function saldosCte(snapshotId: string) {
         coalesce(b.liquido_disponivel_cents, 0) AS liquido_disponivel_cents, coalesce(b.taxa_resgate_cents, 0) AS taxa_resgate_cents,
         coalesce(b.saldo_original_cents, 0) AS saldo_original_cents, coalesce(b.transferido_legado_cents, 0) AS transferido_legado_cents,
         coalesce(b.em_revisao, true) AS em_revisao, coalesce(b.motivos, '{}') AS motivos,
-        coalesce(reg.registrado, 0) AS registrado
+        coalesce(reg.registrado, 0) AS registrado,
+        des.legacy_profile_id IS NOT NULL AS desatualizado
       FROM legado_saldos s
+      LEFT JOIN desatualizadas des ON des.legacy_profile_id = s.legacy_profile_id
       LEFT JOIN legado_beneficiarios b ON b.snapshot_id = ${snapshotId} AND b.legacy_profile_id = s.legacy_profile_id
       LEFT JOIN reg ON reg.legacy_profile_id = s.legacy_profile_id
       LEFT JOIN LATERAL (
@@ -108,9 +120,10 @@ function saldosCte(snapshotId: string) {
         motivos
           || CASE WHEN NOT presente THEN ARRAY['ausente_no_snapshot_ativo'] ELSE '{}'::text[] END
           || CASE WHEN registrado > saldo_original_cents THEN ARRAY['registrado_excede_saldo'] ELSE '{}'::text[] END
+          || CASE WHEN desatualizado THEN ARRAY['snapshot_mudou_apos_registro'] ELSE '{}'::text[] END
           AS motivos_efetivos,
         CASE
-          WHEN em_revisao OR NOT presente OR registrado > saldo_original_cents THEN 'em_revisao'
+          WHEN em_revisao OR NOT presente OR registrado > saldo_original_cents OR desatualizado THEN 'em_revisao'
           WHEN saldo_original_cents - registrado > 0 AND liquido_solicitado_cents > 0 THEN 'a_pagar'
           WHEN saldo_original_cents - registrado > 0 THEN 'disponivel_nao_solicitado'
           WHEN registrado > 0 OR transferido_legado_cents > 0 THEN 'quitado'

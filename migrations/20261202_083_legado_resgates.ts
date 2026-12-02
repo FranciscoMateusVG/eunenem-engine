@@ -122,6 +122,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       transferido_legado_cents bigint NOT NULL,
       em_revisao boolean NOT NULL,
       motivos text[] NOT NULL DEFAULT '{}',
+      fingerprint_financeiro text NOT NULL CHECK (fingerprint_financeiro ~ '^[0-9a-f]{64}$'),
       PRIMARY KEY (snapshot_id, legacy_profile_id)
     )
   `.execute(db);

@@ -324,6 +324,7 @@ describe('money helpers', () => {
       'item_nao_disponivel_em_pedido',
       'item_inexistente',
       'provedor_duplicado',
+      'snapshot_mudou_apos_registro',
     ]) {
       expect(motivoLabel(code)).not.toBe(code);
     }

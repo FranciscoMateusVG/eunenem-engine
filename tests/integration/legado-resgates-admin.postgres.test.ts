@@ -545,3 +545,121 @@ describe('review findings on #316', () => {
     expect((await detalhe(416)).registradoCents).toBe(900);
   });
 });
+
+describe('baixas booked on an older snapshot (reconciliation)', () => {
+  let dia = 1;
+  const importar = (
+    profileId: number,
+    extra: Partial<Parameters<typeof leituraSintetica>[0]> = {},
+    nome = 'Nome',
+  ) =>
+    gravarSnapshotLegado(
+      rig.db,
+      leituraSintetica({
+        pagamentos: [pagamentoSintetico({ familia: 'nova', id: 2000 + profileId, profileId })],
+        perfis: [perfilSintetico(profileId, nome)],
+        contas: [contaSintetica(profileId)],
+        ...extra,
+      }),
+      {
+        ...opts,
+        snapshotTomadoEm: new Date(`2026-10-${String(dia++).padStart(2, '0')}T03:00:00Z`),
+      },
+    );
+  const pg = (id: number, profileId: number) =>
+    pagamentoSintetico({ familia: 'nova', id, profileId });
+
+  it('a financial change after a baixa fails closed instead of netting it against other money', async () => {
+    // S1: one available payment; full manual baixa. S2: that payment shows as transferred
+    // by the 1.0 itself AND a new unpaid payment appears — same transfer may now be counted twice.
+    await importar(71);
+    const d = await detalhe(71);
+    await registrar(71, d.saldoCents, d.versao);
+    await importar(71, {
+      pagamentos: [pg(2071, 71), pg(3071, 71)],
+      pedidos: [
+        pedidoSintetico({
+          familia: 'nova',
+          id: 2071,
+          profileId: 71,
+          amount: 9000,
+          status: 'transferred',
+        }),
+      ],
+      vinculos: [{ familia: 'nova', pedidoId: 2071, pagamentoId: 2071 }],
+    });
+    const depois = await detalhe(71);
+    expect(depois).toMatchObject({ status: 'em_revisao', podeRegistrar: false });
+    expect(depois.motivos).toContain('snapshot_mudou_apos_registro');
+    // The newly owed payment is visible, not hidden behind the old baixa.
+    expect(depois.pagamentos.map((p) => [p.legacyId, p.classe])).toEqual(
+      expect.arrayContaining([[3071, 'disponivel_nao_solicitado']]),
+    );
+  });
+
+  it('a change that HIDES money after a baixa (payment disappears) also fails closed', async () => {
+    await importar(72, { pagamentos: [pg(2072, 72), pg(3072, 72)] });
+    const d = await detalhe(72);
+    await registrar(72, 1000, d.versao);
+    await importar(72); // only 2072 left
+    expect((await detalhe(72)).motivos).toContain('snapshot_mudou_apos_registro');
+  });
+
+  it('name/bank-only changes do not block', async () => {
+    await importar(73);
+    const d = await detalhe(73);
+    await registrar(73, 1000, d.versao);
+    await importar(73, { contas: [{ ...contaSintetica(73), conta: '99999' }] }, 'Nome Novo');
+    const depois = await detalhe(73);
+    expect(depois).toMatchObject({ podeRegistrar: true, nome: 'Nome Novo' });
+    expect(depois.motivos).toEqual([]);
+  });
+
+  it('reconciliation: reversing the old baixa and re-registering on the active snapshot clears the review', async () => {
+    await importar(74);
+    const d = await detalhe(74);
+    const r = await registrar(74, 5000, d.versao);
+    await importar(74, { pagamentos: [pg(2074, 74), pg(3074, 74)] });
+    const bloqueado = await detalhe(74);
+    expect(bloqueado.status).toBe('em_revisao');
+    await corrigirRegistro(
+      rig.db,
+      ATOR,
+      {
+        baixaId: r.id,
+        motivo: 'Reconciliação com o snapshot novo',
+        idempotencyKey: randomUUID(),
+        versaoEsperada: bloqueado.versao,
+        novo: { valorCents: 5000, dataEfetiva: '2026-12-01', referenciaBancaria: 'E2E-REC' },
+      },
+      now,
+    );
+    const ok = await detalhe(74);
+    expect(ok).toMatchObject({
+      podeRegistrar: true,
+      registradoCents: 5000,
+      saldoCents: 18000 - 367 - 5000,
+    });
+    expect(ok.motivos).toEqual([]);
+  });
+
+  it('a baixa that was fully reversed does not keep the profile in review', async () => {
+    await importar(75);
+    const d = await detalhe(75);
+    const r = await registrar(75, 1000, d.versao);
+    const d2 = await detalhe(75);
+    await corrigirRegistro(
+      rig.db,
+      ATOR,
+      {
+        baixaId: r.id,
+        motivo: 'registrado por engano',
+        idempotencyKey: randomUUID(),
+        versaoEsperada: d2.versao,
+      },
+      now,
+    );
+    await importar(75, { pagamentos: [pg(2075, 75), pg(3075, 75)] });
+    expect(await detalhe(75)).toMatchObject({ podeRegistrar: true, registradoCents: 0 });
+  });
+});

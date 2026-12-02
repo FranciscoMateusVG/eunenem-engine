@@ -447,6 +447,7 @@ export async function gravarSnapshotLegado(
               transferido_legado_cents: b.transferidoLegadoCents,
               em_revisao: b.emRevisao,
               motivos: [...b.motivos],
+              fingerprint_financeiro: b.fingerprintFinanceiro,
             };
           }),
         )
