@@ -77,6 +77,9 @@ export const E2E_SPEC_SAFETY = [
   { file: 'g1wl4-islegacy-routing.spec.ts', safety: 'non-payment' },
   // Isolated ephemeral DB only; real auth with captured mail, no external send.
   { file: 'gil3l-public-seo.spec.ts', safety: 'non-payment' },
+  // Resgates 1.0 admin: records a MANUAL payout note in Postgres only (no
+  // provider, no money). Self-skips unless launched by the 9bpre ephemeral runner.
+  { file: 'gjx7j-admin-resgates-legado.spec.ts', safety: 'non-payment' },
   { file: 'guvaw-signup-attribution.spec.ts', safety: 'non-payment' },
   { file: 'gf733-cart-no-persist-regression.spec.ts', safety: 'non-payment' },
   { file: 'gf733-onboarding-no-silent-loop-regression.spec.ts', safety: 'non-payment' },

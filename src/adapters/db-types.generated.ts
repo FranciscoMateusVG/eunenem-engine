@@ -303,6 +303,117 @@ export interface LancamentosFinanceiros {
   transferido_em: Timestamp | null;
 }
 
+export interface LegadoAuditoria {
+  acao: string;
+  ator: string;
+  detalhes: Generated<Json>;
+  id: Generated<Int8>;
+  legacy_profile_id: number | null;
+  ocorrido_em: Generated<Timestamp>;
+  snapshot_id: string | null;
+}
+
+export interface LegadoBaixas {
+  ator: string;
+  criado_em: Generated<Timestamp>;
+  data_efetiva: Timestamp;
+  id: string;
+  idempotency_key: string;
+  legacy_profile_id: number;
+  motivo: string;
+  referencia_bancaria: string;
+  reverte_id: string | null;
+  snapshot_id: string;
+  tipo: string;
+  valor_cents: Int8;
+}
+
+export interface LegadoBeneficiarios {
+  agencia: string | null;
+  agencia_dv: string | null;
+  banco_codigo: number | null;
+  bruto_cents: Int8;
+  conta: string | null;
+  conta_dv: string | null;
+  documento: string | null;
+  em_revisao: boolean;
+  legacy_profile_id: number;
+  liquido_disponivel_cents: Int8;
+  liquido_solicitado_cents: Int8;
+  motivos: Generated<string[]>;
+  nome: string | null;
+  nome_responsavel: string | null;
+  saldo_original_cents: Int8;
+  snapshot_id: string;
+  taxa_resgate_cents: Int8;
+  tem_conta_bancaria: boolean;
+  tipo_conta: string | null;
+  titular: string | null;
+  transferido_legado_cents: Int8;
+}
+
+export interface LegadoPagamentos {
+  amount_paid: number;
+  bruto_cents: Int8;
+  classe: string;
+  credit_card_fixed_fee: number | null;
+  credit_card_variable_fee: number | null;
+  criado_em: Timestamp | null;
+  eunenem_fee: number;
+  expected_liquid_payment: number;
+  familia: string;
+  gateway_fixed_fee: number;
+  gateway_variable_fee: number;
+  legacy_id: number;
+  legacy_profile_id: number | null;
+  liquido_cents: Int8;
+  motivos: Generated<string[]>;
+  payment_status: number | null;
+  payment_type: string;
+  price: number | null;
+  snapshot_id: string;
+  stripe_order_id: string | null;
+}
+
+export interface LegadoPedidoItens {
+  familia: string;
+  pagamento_legacy_id: number;
+  pedido_legacy_id: number;
+  snapshot_id: string;
+}
+
+export interface LegadoPedidos {
+  amount: number;
+  classe: string;
+  criado_em: Timestamp;
+  familia: string;
+  fee: number;
+  legacy_id: number;
+  legacy_profile_id: number;
+  liquido_cents: Int8;
+  modificado_em: Timestamp;
+  motivos: Generated<string[]>;
+  platform: string;
+  snapshot_id: string;
+  status: string;
+}
+
+export interface LegadoSaldos {
+  criado_em: Generated<Timestamp>;
+  legacy_profile_id: number;
+  versao: Generated<number>;
+}
+
+export interface LegadoSnapshots {
+  id: string;
+  importado_em: Generated<Timestamp>;
+  importado_por: string;
+  manifest: Json;
+  manifest_sha256: string;
+  origem: string;
+  snapshot_tomado_em: Timestamp;
+}
+
 export interface LifecycleEmailDeliveries {
   attempts: Generated<number>;
   claimed_at: Timestamp | null;
@@ -812,6 +923,14 @@ export interface DB {
   eventos: Eventos;
   intencao_items: IntencaoItems;
   lancamentos_financeiros: LancamentosFinanceiros;
+  legado_auditoria: LegadoAuditoria;
+  legado_baixas: LegadoBaixas;
+  legado_beneficiarios: LegadoBeneficiarios;
+  legado_pagamentos: LegadoPagamentos;
+  legado_pedido_itens: LegadoPedidoItens;
+  legado_pedidos: LegadoPedidos;
+  legado_saldos: LegadoSaldos;
+  legado_snapshots: LegadoSnapshots;
   lifecycle_email_deliveries: LifecycleEmailDeliveries;
   lifecycle_email_events: LifecycleEmailEvents;
   lifecycle_email_first_gifts: LifecycleEmailFirstGifts;
