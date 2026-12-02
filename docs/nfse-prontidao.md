@@ -60,3 +60,14 @@ confirmação (ambiente, série, tomadores, total, campos fiscais, caixa
   + `https://adn.producaorestrita.nfse.gov.br`; produção
   `https://sefin.nfse.gov.br/SefinNacional` + `https://adn.nfse.gov.br`.
   Corpo JSON com XML gzip+base64 (`dpsXmlGZipB64`, `pedidoRegistroEventoXmlGZipB64`).
+
+## Recusas de novembro/2026 (aperture-a070i)
+
+107 de 107 DPS recusadas. Causas (Anexo I v1.01-20260209, gov.br):
+
+- **E0322**: a DPS levava o grupo IBSCBS sem `cNBS`. A trava só valia no leiaute RTC. Agora vale sempre que o grupo é declarado: sem `NFSE_CNBS` a emissão é bloqueada (`cnbs_obrigatorio`).
+- **E0234**: `cIndOp=100301` exige o endereço do tomador. Agora, com IBSCBS declarado, o tomador sem endereço é pulado (`sem_endereco`) em qualquer leiaute.
+- **E0008**: a regra é `dhEmi <= dhProc` e o dhEmi era o instante do envio. Agora ele sai 60 s antes (`MARGEM_DHEMI_MS`), o que tolera o relógio do servidor adiantado.
+- **Numeração**: E0014 só recusa série/número que já geraram NFS-e. Por isso o retry de uma recusada reaproveita o mesmo nDPS/Id. Nota gravada e recusada usa no retry o endereço ATUAL do cadastro; CPF, valor e campanhas continuam os gravados.
+- **`NFSE_IBSCBS`**: `declarar` (padrão) ou `omitir`. Omitir o grupo é opcional no XSD e dispensa NBS e endereço. É decisão do contador.
+- **"Baixar todas"**: gera um ZIP com o XML de cada NFS-e (e do cancelamento) e um `status.csv` (`;`, UTF-8 com BOM).

@@ -12,6 +12,12 @@ import forge from 'node-forge';
  *
  * Estado mínimo: DPS recebidas viram NFS-e com chave sintética de 50 dígitos.
  * `proximaEmissao` programa a reação ao próximo POST /nfse.
+ *
+ * Regras do Anexo I v1.01 que a Sefin real aplica e que já custaram uma
+ * competência inteira (aperture-a070i, novembro/2026: 107 de 107 recusadas):
+ *   - E0322: grupo IBSCBS sem cNBS;
+ *   - E0234: cIndOp que exige endereço (ex. 100301) sem toma/end;
+ *   - E0008: dhEmi posterior ao instante de processamento (`relogio`).
  */
 
 export type ReacaoEmissao =
@@ -48,6 +54,8 @@ export interface FakeSefin {
   readonly requisicoes: RequisicaoRecebida[];
   readonly notas: Map<string, NotaFake>;
   proximaEmissao: ReacaoEmissao[];
+  /** Relógio da Sefin (dhProc). null = não confere E0008. */
+  relogio: (() => Date) | null;
   reacaoEvento:
     | 'registrar'
     | { rejeitar: { codigo: string; descricao: string } }
@@ -94,6 +102,56 @@ function nfseXml(nota: { chave: string; numero: string; dpsXml: string }): strin
   );
 }
 
+/** cIndOp que exigem o endereço do tomador (Anexo I v1.01, regra E0234). */
+const CINDOP_EXIGE_ENDERECO = new Set([
+  '030102',
+  '050102',
+  '100101',
+  '100301',
+  '100501',
+  '030103',
+  '050103',
+  '100102',
+  '100201',
+  '100302',
+  '100401',
+  '100502',
+  '100601',
+]);
+
+/** Subconjunto das regras de rejeição do Anexo I v1.01 (Sefin Nacional). */
+export function regrasAnexoI(
+  xml: string,
+  dhProc: Date | null,
+): { Codigo: string; Descricao: string }[] {
+  const erros: { Codigo: string; Descricao: string }[] = [];
+  const dhEmi = /<dhEmi>([^<]+)<\/dhEmi>/.exec(xml)?.[1];
+  if (dhProc && dhEmi && new Date(dhEmi).getTime() > dhProc.getTime()) {
+    erros.push({
+      Codigo: 'E0008',
+      Descricao:
+        'A data e hora de emissão da DPS deve ser anterior ou igual à data do seu processamento (dhProc) pelo Sistema Nacional NFS-e.',
+    });
+  }
+  const cIndOp = /<IBSCBS>[\s\S]*<cIndOp>(\d{6})<\/cIndOp>/.exec(xml)?.[1];
+  const toma = /<toma>([\s\S]*?)<\/toma>/.exec(xml)?.[1] ?? '';
+  if (cIndOp && CINDOP_EXIGE_ENDERECO.has(cIndOp) && !toma.includes('<end>')) {
+    erros.push({
+      Codigo: 'E0234',
+      Descricao:
+        'O endereço do tomador é obrigatório para o indicador de operação informado ou quando a incidência do ISSQN definida para o serviço prestado ocorrer no local do estabelecimento/domicílio do tomador.',
+    });
+  }
+  if (xml.includes('<IBSCBS>') && !xml.includes('<cNBS>')) {
+    erros.push({
+      Codigo: 'E0322',
+      Descricao:
+        'É obrigatório informar na DPS um item da NBS se for declarada qualquer informação de IBS/CBS.',
+    });
+  }
+  return erros;
+}
+
 export async function iniciarFakeSefin(opts: {
   readonly clienteCertPem: string;
 }): Promise<FakeSefin> {
@@ -106,6 +164,7 @@ export async function iniciarFakeSefin(opts: {
     requisicoes,
     notas,
     proximaEmissao: [] as ReacaoEmissao[],
+    relogio: null as FakeSefin['relogio'],
     reacaoEvento: 'registrar' as FakeSefin['reacaoEvento'],
     reacaoConsultaDps: 'normal' as FakeSefin['reacaoConsultaDps'],
   };
@@ -168,6 +227,8 @@ export async function iniciarFakeSefin(opts: {
               erros: [{ Codigo: reacao.rejeitar.codigo, Descricao: reacao.rejeitar.descricao }],
             });
           }
+          const erros = regrasAnexoI(xml, fake.relogio?.() ?? null);
+          if (erros.length > 0) return json(400, { ...base, idDPS: idDps, erros });
           if ([...notas.values()].some((n) => n.idDps === idDps)) {
             return json(400, {
               ...base,

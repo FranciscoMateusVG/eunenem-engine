@@ -202,25 +202,29 @@ export function montarPlanoEmissao(input: {
   }
   if (config.ambiente.valor === '1' && !config.emissaoProducaoLiberada) bloqueios.add('producao_nao_liberada');
 
-  // Leiaute RTC: com IBS/CBS, a Receita exige o endereço do tomador (E0239,
-  // smoke 26/11/2026). Sem endereço a nota seria recusada com certeza: vira
-  // pendência pulada (aparece na confirmação e em "cadastros incompletos").
-  const exigeEndereco = config.leiauteDps.valor === 'rtc-2026-11';
-  // Leiaute RTC com IBS/CBS: a NBS é obrigatória (E0322); sem NFSE_CNBS a
-  // recusa é certa, então bloqueia antes de enviar.
+  // IBSCBS declarado (qualquer leiaute — aperture-a070i): o Anexo I exige o
+  // endereço do tomador para cIndOp 100301 (E0234) e a NBS (E0322). Sem eles
+  // a rejeição é certa: sem NBS bloqueia; sem endereço a nota vira pendência
+  // pulada (aparece na confirmação e em "cadastros incompletos").
+  const exigeEndereco = config.ibscbs.valor === 'declarar';
   if (exigeEndereco && config.cNBS.valor === null) bloqueios.add('cnbs_obrigatorio');
   const agrupadas = agrupar(previa);
-  const semEndereco = exigeEndereco ? agrupadas.filter((n) => !n.endereco) : [];
-  const recalculadas = exigeEndereco ? agrupadas.filter((n) => n.endereco) : agrupadas;
   const fixada = fixadas.length > 0;
-  const { divergencias, novas } = compararComFixadas(recalculadas, fixadas);
+  // O endereço não é base de cálculo: fica fora da conferência de divergência.
+  const { divergencias, novas } = compararComFixadas(agrupadas, fixadas);
   if (divergencias.length > 0) bloqueios.add('competencia_divergente');
-  const notas: readonly NotaPlanejada[] = [
+  // Nota gravada ainda não autorizada vai com o endereço ATUAL do cadastro
+  // (ex.: rejeitada por E0234 e o endereço foi preenchido depois); CPF, valor,
+  // campanhas e número continuam os gravados.
+  const enderecoAtual = new Map(agrupadas.map((n) => [n.tomadorCpf, n.endereco]));
+  const candidatas: readonly NotaPlanejada[] = [
     ...fixadas
       .filter((f) => f.status !== 'autorizada' && f.status !== 'cancelada')
-      .map(({ status: _status, serie: _serie, id: _id, ...nota }) => nota),
+      .map(({ status: _status, serie: _serie, id: _id, ...nota }) => ({ ...nota, endereco: enderecoAtual.get(nota.tomadorCpf) ?? nota.endereco })),
     ...novas,
   ];
+  const semEndereco = exigeEndereco ? candidatas.filter((n) => !n.endereco) : [];
+  const notas = exigeEndereco ? candidatas.filter((n) => n.endereco) : candidatas;
   if (!fixada && notas.length === 0) bloqueios.add('sem_notas');
   // Num retry a série enviada é a RESERVADA; se NFSE_SERIE mudou desde a
   // gravação, a confirmação mostraria uma série e o envio usaria outra.

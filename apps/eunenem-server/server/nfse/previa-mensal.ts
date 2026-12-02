@@ -359,7 +359,7 @@ export function montarDpsDaNota(input: {
       regEspTrib: config.regEspTrib.valor,
     },
     tomador: input.tomador,
-    ibscbs: true,
+    ibscbs: config.ibscbs.valor === 'declarar',
     servico: {
       cLocPrestacao: municipioIbge,
       cTribNac: config.cTribNac.valor,
@@ -407,9 +407,11 @@ export function montarPreviaDps(input: {
     campos: [...camposDaDps(dps, config, totTrib),
       { grupo:'Tomador',tag:'CPF',rotulo:'CPF do recebedor mais recente',valor:tomador.cpf,origem:'derivado',aConfirmar:true,nota:'Último recebedor cadastrado da campanha; decisão do operador para a prévia histórica.' },
       { grupo:'Tomador',tag:'xNome',rotulo:'Nome do recebedor mais recente',valor:tomador.nome,origem:'derivado',aConfirmar:true,nota:null },
-      { grupo:'Tomador',tag:'end',rotulo:'Endereço do tomador',valor:tomador.endereco ? `${tomador.endereco.logradouro}, ${tomador.endereco.numero}${tomador.endereco.complemento ? ` ${tomador.endereco.complemento}` : ''} — ${tomador.endereco.bairro} — CEP ${tomador.endereco.cep} — IBGE ${tomador.endereco.cMun}` : OMITIDO,origem:'derivado',aConfirmar:!tomador.endereco,nota:tomador.endereco ? null : 'Recebedor sem endereço fiscal: a DPS sai só com CPF e nome.' },
+      { grupo:'Tomador',tag:'end',rotulo:'Endereço do tomador',valor:tomador.endereco ? `${tomador.endereco.logradouro}, ${tomador.endereco.numero}${tomador.endereco.complemento ? ` ${tomador.endereco.complemento}` : ''} — ${tomador.endereco.bairro} — CEP ${tomador.endereco.cep} — IBGE ${tomador.endereco.cMun}` : OMITIDO,origem:'derivado',aConfirmar:!tomador.endereco,nota:tomador.endereco ? null : dps.ibscbs ? 'Recebedor sem endereço fiscal: com IBS/CBS declarado a nota fica de fora da emissão até o cadastro (E0234).' : 'Recebedor sem endereço fiscal: a DPS sai só com CPF e nome.' },
       { grupo:'Serviço',tag:'cTribMun',rotulo:'Código municipal',valor:'003',origem:'fixo',aConfirmar:false,nota:'Orientação do contador.' },
-      { grupo:'IBS/CBS',tag:'IBSCBS',rotulo:'Classificação IBS/CBS',valor:'finNFSe=0; indFinal=1; cIndOp=100301; indDest=0; CST=000; cClassTrib=000001',origem:'fixo',aConfirmar:false,nota:'Alíquotas calculadas pelo Sistema Nacional, não informadas na DPS.' },
+      dps.ibscbs
+        ? { grupo:'IBS/CBS',tag:'IBSCBS',rotulo:'Classificação IBS/CBS',valor:'finNFSe=0; indFinal=1; cIndOp=100301; indDest=0; CST=000; cClassTrib=000001',origem:'fixo',aConfirmar:false,nota:'Alíquotas calculadas pelo Sistema Nacional, não informadas na DPS. Exige NBS (E0322) e endereço do tomador (E0234). NFSE_IBSCBS=omitir tira o grupo.' }
+        : { grupo:'IBS/CBS',tag:'IBSCBS',rotulo:'Classificação IBS/CBS',valor:'omitido (NFSE_IBSCBS=omitir)',origem:'env',aConfirmar:false,nota:'Grupo IBSCBS não enviado (opcional no XSD); decisão do contador.' },
     ],
     xml,
     totTribPendente: totTrib.pendente,

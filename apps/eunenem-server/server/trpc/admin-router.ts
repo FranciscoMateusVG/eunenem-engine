@@ -144,6 +144,7 @@ import {
   listarEmissoes,
   OperacaoInvalidaError,
   PlanoMudouError,
+  pacoteDaCompetencia,
   xmlDaEmissao,
 } from "../nfse/emissao.js";
 import {
@@ -5042,6 +5043,19 @@ const notaFiscalRouter = t.router({
     .query(async ({ ctx, input }) => {
       try {
         return { xml: await xmlDaEmissao(ctx.deps.db, input) };
+      } catch (error: unknown) {
+        return erroEmissao(error);
+      }
+    }),
+
+  /** aperture-a070i — "Baixar todas": ZIP (base64) com os XML das NFS-e + status.csv de todas as notas do mês. */
+  pacote: adminProcedure
+    .input(z.object({ mes: MesSchema }))
+    .output(z.object({ nome: z.string(), zipBase64: z.string() }))
+    .query(async ({ ctx, input }) => {
+      try {
+        const { nome, zip } = await pacoteDaCompetencia(ctx.deps.db, { ambiente: ctx.deps.nfse.ambiente.valor, mes: input.mes, quando: ctx.deps.clock() });
+        return { nome, zipBase64: zip.toString("base64") };
       } catch (error: unknown) {
         return erroEmissao(error);
       }

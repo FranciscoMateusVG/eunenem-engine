@@ -525,3 +525,38 @@ describe('leiaute RTC: cNBS antes de xDescServ (smoke 26/11, E1235)', () => {
     expect(validateDps(prod).errors).toEqual([]);
   });
 });
+
+describe('NFSE_IBSCBS=omitir (aperture-a070i): DPS sem o grupo IBSCBS', () => {
+  it.each([
+    'producao-2026-02',
+    'rtc-2026-11',
+  ] as const)('leiaute %s: sem IBSCBS, sem cIndOp e válida no XSD do leiaute', async (leiaute) => {
+    const { montarPreviaDps } = await import(
+      '../../../apps/eunenem-server/server/nfse/previa-mensal.js'
+    );
+    const { parseNfseConfig } = await import('../../../apps/eunenem-server/server/nfse/config.js');
+    const { validateDps, validateDpsRtc } = await import('../../helpers/nfse-xsd.js');
+    const previa = montarPreviaDps({
+      mes: '2026-11',
+      resultadoCents: 10000,
+      now: new Date('2026-12-02T15:00:00Z'),
+      config: parseNfseConfig({
+        NFSE_PRESTADOR_CNPJ: '12345678000195',
+        NFSE_MUNICIPIO_IBGE: '3106200',
+        NFSE_LEIAUTE_DPS: leiaute,
+        NFSE_IBSCBS: 'omitir',
+      }),
+      tomador: { cpf: '52998224725', nome: 'Titular sintético' },
+      ordinal: 1,
+    });
+    expect(previa.status).toBe('gerada');
+    if (previa.status !== 'gerada') return;
+    expect(previa.xml).not.toContain('<IBSCBS>');
+    expect(previa.xml).not.toContain('<cIndOp>');
+    const validar = leiaute === 'rtc-2026-11' ? validateDpsRtc : validateDps;
+    expect(validar(previa.xml).errors).toEqual([]);
+    expect(previa.campos.find((c) => c.tag === 'IBSCBS')?.valor).toBe(
+      'omitido (NFSE_IBSCBS=omitir)',
+    );
+  });
+});
