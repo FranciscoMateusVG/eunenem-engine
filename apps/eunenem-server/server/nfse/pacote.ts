@@ -31,12 +31,25 @@ function valorCsv(cents: number): string {
 }
 
 /**
- * Campo CSV (separador ";"). Texto livre (nome, erro) que começa com
- * = + - @ ganha um apóstrofo para a planilha não executar como fórmula.
+ * Campo CSV (separador ";"). Texto livre (nome, erro): quebras de linha viram
+ * espaço e o que começa com = + - @ ganha um apóstrofo para a planilha não
+ * executar como fórmula.
  */
 function campo(valor: string, livre = false): string {
-  const seguro = livre && /^[=+\-@\t\r]/.test(valor) ? `'${valor}` : valor;
+  const linha = livre ? valor.replace(/\s*[\r\n]+\s*/g, ' ') : valor;
+  const seguro = livre && /^[=+\-@\t\r]/.test(linha) ? `'${linha}` : linha;
   return /[;"\r\n]/.test(seguro) ? `"${seguro.replaceAll('"', '""')}"` : seguro;
+}
+
+/**
+ * Identificador numérico (CPF, DPS, número, chave de 50 dígitos) como TEXTO
+ * literal `="…"`: o Excel tira zero à esquerda e arredonda depois de 15
+ * dígitos. Só dígitos e "/" entram no literal — nada executável; fora desse
+ * padrão vira texto livre comum.
+ */
+function identificador(valor: string | null): string {
+  if (valor === null || valor === '') return '';
+  return /^[0-9/]+$/.test(valor) ? `="${valor}"` : campo(valor, true);
 }
 
 /** CSV com BOM UTF-8 (o Excel pt-BR abre acentos e ";" direto). */
@@ -44,12 +57,12 @@ export function montarStatusCsv(notas: readonly NotaDoPacote[]): string {
   const linhas = notas.map((n) =>
     [
       campo(n.tomadorNome, true),
-      campo(n.tomadorCpf),
+      identificador(n.tomadorCpf),
       valorCsv(n.valorCents),
-      campo(`${n.serie}/${n.nDps}`),
+      identificador(`${n.serie}/${n.nDps}`),
       campo(n.status),
-      campo(n.numeroNfse ?? ''),
-      campo(n.chaveAcesso ?? ''),
+      identificador(n.numeroNfse),
+      identificador(n.chaveAcesso),
       campo((n.erros ?? []).map((e) => `${e.codigo} ${e.descricao}${e.complemento ? ` (${e.complemento})` : ''}`).join(' | '), true),
     ].join(';'),
   );

@@ -317,11 +317,17 @@ function notaDaLinha(l: NonNullable<Linha>): NotaFixada {
  * Reivindica a linha para UMA tentativa de envio. Devolve o número de
  * tentativas ANTERIORES, ou null se outra chamada está enviando agora.
  */
-async function reivindicar(db: Database, id: string, now: Date): Promise<number | null> {
+async function reivindicar(db: Database, id: string, now: Date, endereco: EnderecoTomador | null): Promise<number | null> {
   const expira = new Date(now.getTime() - ENVIANDO_EXPIRA_MS);
   const r = await db
     .updateTable('nfse_emissoes')
-    .set({ status: 'enviando', tentativas: sql`tentativas + 1`, atualizada_em: now })
+    .set({
+      status: 'enviando',
+      tentativas: sql`tentativas + 1`,
+      atualizada_em: now,
+      // Endereço confirmado gravado junto com a posse do envio (atômico).
+      ...(endereco ? { tomador_endereco: JSON.stringify(endereco) } : {}),
+    })
     .where('id', '=', id)
     .where((eb) =>
       eb.or([
@@ -443,21 +449,10 @@ export async function emitirCompetencia(
       for (const id of criadas) autorizadas.add(id);
     }
 
-    // Endereço confirmado no plano para notas já gravadas e não autorizadas
-    // (ex.: recusada por E0234 e cadastrada depois). Só o endereço muda;
-    // CPF, valor, campanhas e número continuam os gravados.
+    // Endereço CONFIRMADO no plano (ex.: nota recusada por E0234 e cadastrada
+    // depois). Vai para a linha na mesma UPDATE que reivindica o envio — nunca
+    // antes —, então cada envio manda o endereço que o seu admin confirmou.
     const enderecoConfirmado = new Map(plano.notas.map((n) => [n.tomadorCpf, n.endereco]));
-    for (const l of linhasVistas) {
-      const endereco = enderecoConfirmado.get(l.tomador_cpf);
-      if (!autorizadas.has(l.id) || !endereco) continue;
-      if (JSON.stringify(l.tomador_endereco) === JSON.stringify(endereco)) continue;
-      await db
-        .updateTable('nfse_emissoes')
-        .set({ tomador_endereco: JSON.stringify(endereco), atualizada_em: deps.clock() })
-        .where('id', '=', l.id)
-        .where('status', 'in', ['pendente', 'incerta', 'rejeitada'])
-        .execute();
-    }
 
     // Envia o que está GRAVADO (valores gravados), nunca um recálculo.
     const resultados: ResultadoNota[] = [];
@@ -467,7 +462,7 @@ export async function emitirCompetencia(
         continue;
       }
       if (!autorizadas.has(linha.id)) continue;
-      const status = await enviarNota(deps, { linha, material, cliente });
+      const status = await enviarNota(deps, { linha, material, cliente, endereco: enderecoConfirmado.get(linha.tomador_cpf) ?? null });
       resultados.push({ tomadorCpf: linha.tomador_cpf, resultado: status });
     }
     trace.getActiveSpan()?.setAttribute('nfse.notas', resultados.length);
@@ -498,12 +493,20 @@ function dpsOuFalha(
 /** Uma tentativa de envio de uma nota já reservada. Nunca lança por resposta do Sefin. */
 async function enviarNota(
   deps: DepsEmissao,
-  input: { readonly linha: NonNullable<Linha>; readonly material: MaterialCertificado; readonly cliente: ClienteSefin },
+  input: {
+    readonly linha: NonNullable<Linha>;
+    readonly material: MaterialCertificado;
+    readonly cliente: ClienteSefin;
+    /** Endereço confirmado no plano; null = mantém o gravado. */
+    readonly endereco: EnderecoTomador | null;
+  },
 ): Promise<StatusEmissao | 'em_andamento'> {
   const { db, config } = deps;
   const { linha, material, cliente } = input;
-  const nota = notaDaLinha(linha);
-  const anteriores = await reivindicar(db, linha.id, deps.clock());
+  const gravada = notaDaLinha(linha);
+  // O que é enviado é o que a reivindicação grava: valores fixados + endereço confirmado.
+  const nota = { ...gravada, endereco: input.endereco ?? gravada.endereco };
+  const anteriores = await reivindicar(db, linha.id, deps.clock(), input.endereco);
   if (anteriores === null) return 'em_andamento';
 
   if (anteriores > 0) {

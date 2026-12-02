@@ -70,4 +70,4 @@ confirmação (ambiente, série, tomadores, total, campos fiscais, caixa
 - **E0008**: a regra é `dhEmi <= dhProc` e o dhEmi era o instante do envio. Agora ele sai 60 s antes (`MARGEM_DHEMI_MS`), o que tolera o relógio do servidor adiantado.
 - **Numeração**: E0014 só recusa série/número que já geraram NFS-e. Por isso o retry de uma recusada reaproveita o mesmo nDPS/Id. Nota gravada e recusada usa no retry o endereço ATUAL do cadastro; CPF, valor e campanhas continuam os gravados.
 - **`NFSE_IBSCBS`**: `declarar` (padrão) ou `omitir`. Omitir o grupo é opcional no XSD e dispensa NBS e endereço. É decisão do contador.
-- **"Baixar todas"**: gera um ZIP com o XML de cada NFS-e (e do cancelamento) e um `status.csv` (`;`, UTF-8 com BOM).
+- **"Baixar todas"**: gera um ZIP com o XML de cada NFS-e (e do cancelamento) e um `status.csv` (`;`, UTF-8 com BOM). CPF, DPS, número e chave vão como texto literal `="…"`, para o Excel não tirar o zero à esquerda nem arredondar a chave.
