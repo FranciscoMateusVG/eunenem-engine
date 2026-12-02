@@ -439,4 +439,18 @@ describe('classificarSnapshot', () => {
     });
     expect(r.beneficiarios.get(11)?.emRevisao).toBe(false);
   });
+
+  it('financial fingerprint changes when the provider id of a payment is substituted', () => {
+    const fp = (stripeOrderId: string | null) =>
+      classificarSnapshot({
+        pagamentos: [
+          pagamento({ familia: 'nova', id: 1, expectedLiquidPayment: 90, stripeOrderId }),
+        ],
+        pedidos: [],
+        vinculos: [],
+      }).beneficiarios.get(1)?.fingerprintFinanceiro;
+    expect(fp('cs_a')).toBe(fp('cs_a'));
+    expect(fp('cs_a')).not.toBe(fp('cs_b'));
+    expect(fp(null)).not.toBe(fp('cs_a'));
+  });
 });

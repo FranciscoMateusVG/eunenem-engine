@@ -328,7 +328,7 @@ export function classificarSnapshot(input: {
     for (const m of p.motivos) a.motivos.add(m);
     const pedidosDoItem = [...(pedidosDoPagamento.get(chave(p.familia, p.id)) ?? [])].sort().join(',');
     a.financeiro.push(
-      ['P', p.familia, p.id, p.paymentStatus, p.paymentType, p.classe, p.brutoCents, p.liquidoCents, p.amountPaid, pedidosDoItem].join('|'),
+      ['P', p.familia, p.id, p.paymentStatus, p.paymentType, p.classe, p.brutoCents, p.liquidoCents, p.amountPaid, pedidosDoItem, p.stripeOrderId ?? ''].join('|'),
     );
     if (p.classe === 'disponivel_nao_solicitado') {
       a.disponivel += p.liquidoCents;
