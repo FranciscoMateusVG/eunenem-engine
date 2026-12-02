@@ -4730,7 +4730,9 @@ const NotaFiscalDpsSchema = z.discriminatedUnion("status", [
 const NotaFiscalPreviaSchema = z.object({
   titularConsultadoEm: z.string().datetime(),
   pendencias: z.array(z.object({ campanhaId:z.string(), motivo:z.string(), resultadoCents:z.number().int() })),
-  notas: z.array(z.object({ cpf:z.string(), nome:z.string(), resultadoCents:z.number().int(), houveTroca:z.boolean(), dps:NotaFiscalDpsSchema })),
+  notas: z.array(z.object({ cpf:z.string(), nome:z.string(), resultadoCents:z.number().int(), houveTroca:z.boolean(), temEndereco:z.boolean(), dps:NotaFiscalDpsSchema })),
+  /** aperture-a070i — o que a emissão exige (IBSCBS declarado → NBS e endereço), para o resumo da tela. */
+  exigencias: z.object({ ibscbsDeclarado: z.boolean(), cnbsDefinido: z.boolean() }),
   mes: MesSchema,
   rotulo: z.string(),
   situacao: z.enum(["fechado", "em_andamento"]),
@@ -4912,7 +4914,8 @@ const notaFiscalRouter = t.router({
         pisoEmissao: pisoDaCompetencia(ctx.deps.nfse, previa.mes),
         titularConsultadoEm: previa.titularConsultadoEm.toISOString(),
         pendencias: [...previa.pendencias],
-        notas: previa.notas.map(n => ({ ...n, dps: n.dps.status === "sem_valor" ? n.dps : n.dps.status === "config_incompleta" ? { ...n.dps, faltando:[...n.dps.faltando] } : {
+        exigencias: { ibscbsDeclarado: ctx.deps.nfse.ibscbs.valor === "declarar", cnbsDefinido: ctx.deps.nfse.cNBS.valor !== null },
+        notas: previa.notas.map(n => ({ ...n, temEndereco: n.endereco !== null, dps: n.dps.status === "sem_valor" ? n.dps : n.dps.status === "config_incompleta" ? { ...n.dps, faltando:[...n.dps.faltando] } : {
           ...n.dps, campos:[...n.dps.campos], assinatura:n.dps.assinatura.status !== "assinada" ? n.dps.assinatura : {
             ...n.dps.assinatura, certificadoValidoAte:n.dps.assinatura.certificadoValidoAte.toISOString()
           }

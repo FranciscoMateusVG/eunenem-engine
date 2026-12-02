@@ -49,7 +49,8 @@ function campo(valor: string, livre = false): string {
  */
 function identificador(valor: string | null): string {
   if (valor === null || valor === '') return '';
-  return /^[0-9/]+$/.test(valor) ? `="${valor}"` : campo(valor, true);
+  // Passa pelo quoting do CSV: o leitor desfaz para ="…" e o Excel o lê como texto.
+  return /^[0-9/]+$/.test(valor) ? campo(`="${valor}"`) : campo(valor, true);
 }
 
 /** CSV com BOM UTF-8 (o Excel pt-BR abre acentos e ";" direto). */

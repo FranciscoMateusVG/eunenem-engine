@@ -959,6 +959,48 @@ describe('rejeições de novembro/2026: E0008, E0234, E0322 (aperture-a070i)', (
     expect(gravado.rows[0]?.e.cep).toBe('30130003');
   });
 
+  it('corrida com NFSE_IBSCBS=omitir: "sem endereço" confirmado é enviado e gravado como está', async () => {
+    await recusarTudoPorE0234();
+    const omitir = env({ NFSE_IBSCBS: 'omitir' });
+    const plano = await caller({ env: omitir }).planoEmissao({ mes: MES });
+    expect(plano.notas.map((n) => [n.tomadorCpf, n.endereco])).toEqual([
+      [CPF_B, null],
+      [CPF_A, null],
+    ]);
+    // Outro clique grava um endereço (não confirmado aqui) antes do envio.
+    const outroClique = async () => {
+      await sql`UPDATE nfse_emissoes SET tomador_endereco = ${JSON.stringify({
+        cMun: '3550308',
+        cep: '01001000',
+        logradouro: 'Praça da Sé',
+        numero: '1',
+        bairro: 'Sé',
+      })}::jsonb`.execute(testDb.db);
+    };
+    const auth = adminAuthOverrides();
+    const c = appRouter.createCaller({
+      deps: {
+        ...auth.depsOverrides,
+        db: comGanchoNaLeitura(testDb.db, 'nfse_emissoes', 3, outroClique),
+        clock: () => NOW,
+        logPiiHashSalt: 'nfse-emissao-integration-salt',
+        nfse: parseNfseConfig(omitir),
+        nfseClienteSefin: fabricaFake,
+      } as unknown as ServerDeps,
+      headers: auth.headers,
+      resHeaders: new Headers(),
+    } as TrpcContext).admin.notaFiscal;
+    const antes = posts().length;
+    await c.emitir({ mes: MES, confirmacao: { impressao: plano.impressao } });
+    const novos = posts().slice(antes);
+    expect(novos).toHaveLength(2);
+    for (const p of novos) expect(p.xml).not.toContain('<end>');
+    const gravados = await sql<{
+      e: unknown;
+    }>`SELECT tomador_endereco AS e FROM nfse_emissoes`.execute(testDb.db);
+    expect(gravados.rows.map((r) => r.e)).toEqual([null, null]);
+  });
+
   it('tentativa interrompida (enviando expirada) sem endereço: o retry manda o endereço confirmado', async () => {
     await recusarTudoPorE0234();
     // Caiu no meio do envio há 10 min, ainda sem endereço gravado.
@@ -998,8 +1040,8 @@ describe('baixar todas: ZIP com as NFS-e e status.csv (aperture-a070i)', () => {
     expect(csv.startsWith('﻿')).toBe(true);
     expect(csv.slice(1).split('\r\n')).toEqual([
       'tomador;cpf;valor;dps;status;numero_nfse;chave_acesso;erro',
-      `Bruno Titular;="${CPF_B}";5,00;="00001/1";rejeitada;;;"E0234 endereço; obrigatório"`,
-      `Ana Titular;="${CPF_A}";12,34;="00001/2";autorizada;="${a.numeroNfse}";="${a.chaveAcesso}";`,
+      `Bruno Titular;"=""${CPF_B}""";5,00;"=""00001/1""";rejeitada;;;"E0234 endereço; obrigatório"`,
+      `Ana Titular;"=""${CPF_A}""";12,34;"=""00001/2""";autorizada;"=""${a.numeroNfse}""";"=""${a.chaveAcesso}""";`,
       '',
     ]);
   });

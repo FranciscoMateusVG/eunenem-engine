@@ -30,39 +30,112 @@ function nota(overrides: Partial<NotaDoPacote> = {}): NotaDoPacote {
   };
 }
 
-const linhas = (csv: string) => csv.replace(/^﻿/, '').split('\r\n');
+const linhas = (csv: string) => csv.replace(/^\uFEFF/, '').split('\r\n');
+
+/**
+ * Leitor RFC 4180 estrito (separador ";"): aspas só dentro de campo entre
+ * aspas e dobradas; aspas soltas num campo sem aspas são erro — como em
+ * leitores CSV padrão.
+ */
+function lerCsv(csv: string): string[][] {
+  const texto = csv.replace(/^\uFEFF/, '');
+  const registros: string[][] = [];
+  let registro: string[] = [];
+  let i = 0;
+  while (i < texto.length) {
+    let valor = '';
+    if (texto[i] === '"') {
+      i += 1;
+      for (;;) {
+        if (i >= texto.length) throw new Error('aspas sem fechamento');
+        if (texto[i] === '"') {
+          if (texto[i + 1] === '"') {
+            valor += '"';
+            i += 2;
+            continue;
+          }
+          i += 1;
+          break;
+        }
+        valor += texto[i];
+        i += 1;
+      }
+    } else {
+      while (i < texto.length && texto[i] !== ';' && texto[i] !== '\r') {
+        if (texto[i] === '"') throw new Error(`aspas em campo sem aspas (posição ${i})`);
+        valor += texto[i];
+        i += 1;
+      }
+    }
+    registro.push(valor);
+    if (texto[i] === ';') {
+      i += 1;
+    } else if (texto.startsWith('\r\n', i)) {
+      registros.push(registro);
+      registro = [];
+      i += 2;
+    } else if (i < texto.length) {
+      throw new Error(`lixo depois do campo (posição ${i})`);
+    }
+  }
+  return registros;
+}
 
 describe('montarStatusCsv', () => {
-  it('CPF, DPS, número e chave saem como TEXTO literal (sem perder zero à esquerda nem arredondar a chave)', () => {
-    const [, linha] = linhas(montarStatusCsv([nota()]));
-    expect(linha).toBe(
-      `Ana Titular;="01234567890";1234,56;="00001/7";autorizada;="000000000000042";="0${'3'.repeat(49)}";`,
-    );
+  it('passa num leitor CSV estrito; CPF, DPS, número e chave são o literal de texto ="…" (zero à esquerda, chave de 50 dígitos)', () => {
+    const [cabecalho, linha] = lerCsv(montarStatusCsv([nota()]));
+    expect(cabecalho).toEqual([
+      'tomador',
+      'cpf',
+      'valor',
+      'dps',
+      'status',
+      'numero_nfse',
+      'chave_acesso',
+      'erro',
+    ]);
+    expect(linha).toEqual([
+      'Ana Titular',
+      '="01234567890"',
+      '1234,56',
+      '="00001/7"',
+      'autorizada',
+      '="000000000000042"',
+      `="0${'3'.repeat(49)}"`,
+      '',
+    ]);
   });
 
-  it('texto livre que começa com = + - @ não vira fórmula; ";", aspas e quebra de linha ficam entre aspas', () => {
-    const [, linha] = linhas(
-      montarStatusCsv([
-        nota({
-          tomadorNome: '=HYPERLINK("http://x")',
-          status: 'rejeitada',
-          numeroNfse: null,
-          chaveAcesso: null,
-          erros: [
-            { codigo: 'E0234', descricao: 'endereço;\r\nobrigatório', complemento: '-1' },
-            { codigo: 'E0322', descricao: 'NBS', complemento: null },
-          ],
-        }),
-      ]),
-    );
-    expect(linha).toBe(
-      `"'=HYPERLINK(""http://x"")";="01234567890";1234,56;="00001/7";rejeitada;;;"E0234 endereço; obrigatório (-1) | E0322 NBS"`,
-    );
+  it('texto livre que começa com = + - @ não vira fórmula; ";", aspas e quebra de linha seguem o CSV', () => {
+    const csv = montarStatusCsv([
+      nota({
+        tomadorNome: '=HYPERLINK("http://x")',
+        status: 'rejeitada',
+        numeroNfse: null,
+        chaveAcesso: null,
+        erros: [
+          { codigo: 'E0234', descricao: 'endereço;\r\nobrigatório', complemento: '-1' },
+          { codigo: 'E0322', descricao: 'NBS', complemento: null },
+        ],
+      }),
+    ]);
+    expect(linhas(csv)).toHaveLength(3);
+    const [, linha] = lerCsv(csv);
+    expect(linha).toEqual([
+      '\'=HYPERLINK("http://x")',
+      '="01234567890"',
+      '1234,56',
+      '="00001/7"',
+      'rejeitada',
+      '',
+      '',
+      'E0234 endereço; obrigatório (-1) | E0322 NBS',
+    ]);
   });
 
   it('identificador fora do padrão numérico NÃO é embrulhado em fórmula', () => {
-    const [, linha] = linhas(montarStatusCsv([nota({ tomadorCpf: '=1+1' })]));
-    expect(linha?.split(';')[1]).toBe('=1+1'.replace(/^/, "'"));
+    const [, linha] = lerCsv(montarStatusCsv([nota({ tomadorCpf: '=1+1' })]));
+    expect(linha?.[1]).toBe("'=1+1");
   });
 });
 

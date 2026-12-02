@@ -326,7 +326,7 @@ async function reivindicar(db: Database, id: string, now: Date, endereco: Endere
       tentativas: sql`tentativas + 1`,
       atualizada_em: now,
       // Endereço confirmado gravado junto com a posse do envio (atômico).
-      ...(endereco ? { tomador_endereco: JSON.stringify(endereco) } : {}),
+      tomador_endereco: endereco === null ? null : JSON.stringify(endereco),
     })
     .where('id', '=', id)
     .where((eb) =>
@@ -497,15 +497,14 @@ async function enviarNota(
     readonly linha: NonNullable<Linha>;
     readonly material: MaterialCertificado;
     readonly cliente: ClienteSefin;
-    /** Endereço confirmado no plano; null = mantém o gravado. */
+    /** Endereço confirmado no plano, exatamente (null = sem endereço). */
     readonly endereco: EnderecoTomador | null;
   },
 ): Promise<StatusEmissao | 'em_andamento'> {
   const { db, config } = deps;
   const { linha, material, cliente } = input;
-  const gravada = notaDaLinha(linha);
   // O que é enviado é o que a reivindicação grava: valores fixados + endereço confirmado.
-  const nota = { ...gravada, endereco: input.endereco ?? gravada.endereco };
+  const nota = { ...notaDaLinha(linha), endereco: input.endereco };
   const anteriores = await reivindicar(db, linha.id, deps.clock(), input.endereco);
   if (anteriores === null) return 'em_andamento';
 
