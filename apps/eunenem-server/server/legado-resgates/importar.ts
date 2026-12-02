@@ -19,6 +19,7 @@ import { sql } from 'kysely';
 import type { Connection, RowDataPacket } from 'mysql2/promise';
 import type { Database } from '../../../../src/adapters/database.js';
 import {
+  chavesIdentidade,
   classificarSnapshot,
   type PagamentoLegado,
   type PedidoLegado,
@@ -301,16 +302,42 @@ export async function gravarSnapshotLegado(
   leitura: LeituraLegado,
   opts: { origem: string; snapshotTomadoEm: Date; ator: string },
 ): Promise<ResultadoImport> {
-  const classificado = classificarSnapshot(leitura);
   const contas = new Map(leitura.contas.map((c) => [Number(c.profile_id), c]));
   const perfis = new Map(leitura.perfis.map((p) => [Number(p.id), p]));
-  const manifest = montarManifesto(leitura, classificado, contas);
   const sha = hashCanonico(leitura);
 
   return db.transaction().execute(async (tx) => {
     await sql`SELECT pg_advisory_xact_lock(hashtext('legado_resgates_import'))`.execute(tx);
-    const existente = await tx.selectFrom('legado_snapshots').select('id').where('manifest_sha256', '=', sha).executeTakeFirst();
-    if (existente) return { snapshotId: existente.id, jaImportado: true, manifest };
+    const existente = await tx
+      .selectFrom('legado_snapshots')
+      .select(['id', 'manifest'])
+      .where('manifest_sha256', '=', sha)
+      .executeTakeFirst();
+    if (existente) {
+      return { snapshotId: existente.id, jaImportado: true, manifest: existente.manifest as unknown as Manifesto };
+    }
+
+    // Activating a snapshot changes every balance: bump all lock-row versions so
+    // any screen opened before this import gets CONFLICT. The row locks taken here
+    // also serialize the import against in-flight registrations.
+    await tx
+      .updateTable('legado_saldos')
+      .set((eb) => ({ versao: eb('versao', '+', 1) }))
+      .execute();
+
+    // Earlier owners of these payments (first owner wins; never overwritten).
+    const chaves = [...new Set(leitura.pagamentos.filter((p) => p.profileId !== null).flatMap(chavesIdentidade))];
+    const donosAnteriores = new Map<string, number>();
+    for (const lote of chunks(chaves, 5000)) {
+      const rows = await tx
+        .selectFrom('legado_pagamento_donos')
+        .select(['chave', 'legacy_profile_id'])
+        .where('chave', 'in', lote)
+        .execute();
+      for (const r of rows) donosAnteriores.set(r.chave, r.legacy_profile_id);
+    }
+    const classificado = classificarSnapshot({ ...leitura, donosAnteriores });
+    const manifest = montarManifesto(leitura, classificado, contas);
 
     const snapshotId = randomUUID();
     await tx
@@ -428,6 +455,21 @@ export async function gravarSnapshotLegado(
         .insertInto('legado_saldos')
         .values(lote.map((b) => ({ legacy_profile_id: b.profileId })))
         .onConflict((oc) => oc.column('legacy_profile_id').doNothing())
+        .execute();
+    }
+
+    const novosDonos = leitura.pagamentos.flatMap((p) =>
+      p.profileId === null
+        ? []
+        : chavesIdentidade(p)
+            .filter((chave) => !donosAnteriores.has(chave))
+            .map((chave) => ({ chave, legacy_profile_id: p.profileId as number, snapshot_id: snapshotId })),
+    );
+    for (const lote of chunks(novosDonos)) {
+      await tx
+        .insertInto('legado_pagamento_donos')
+        .values(lote)
+        .onConflict((oc) => oc.column('chave').doNothing())
         .execute();
     }
 

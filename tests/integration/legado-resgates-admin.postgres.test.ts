@@ -417,3 +417,131 @@ describe('newer snapshot', () => {
     expect(d.podeRegistrar).toBe(false);
   });
 });
+
+describe('review findings on #316', () => {
+  const um = (profileId: number, extra: Partial<Parameters<typeof pagamentoSintetico>[0]> = {}) =>
+    leituraSintetica({
+      pagamentos: [
+        pagamentoSintetico({
+          familia: 'nova',
+          id: 1000 + profileId,
+          profileId,
+          stripeOrderId: `cs_syn_${profileId}`,
+          ...extra,
+        }),
+      ],
+      perfis: [perfilSintetico(profileId, `Perfil ${profileId}`)],
+      contas: [contaSintetica(profileId)],
+    });
+  let dia = 10;
+  const importar = (leitura: ReturnType<typeof um>) =>
+    gravarSnapshotLegado(rig.db, leitura, {
+      ...opts,
+      snapshotTomadoEm: new Date(`2026-11-${String(dia++).padStart(2, '0')}T03:00:00Z`),
+    });
+
+  it('a paid payment moved to another profile in a later snapshot is never offered again', async () => {
+    const mesmo = { id: 42, stripeOrderId: 'cs_syn_42' };
+    await importar(um(411, mesmo));
+    const d = await detalhe(411);
+    await registrar(411, d.saldoCents, d.versao);
+    await importar(um(412, mesmo));
+    const novo = await detalhe(412);
+    expect(novo).toMatchObject({ status: 'em_revisao', podeRegistrar: false });
+    expect(novo.motivos).toContain('pagamento_reatribuido');
+    const antigo = await detalhe(411);
+    expect(antigo).toMatchObject({ status: 'em_revisao', podeRegistrar: false });
+    expect(antigo.motivos).toContain('pagamento_reatribuido');
+  });
+
+  it('a new snapshot invalidates screens opened before it (stale version → CONFLICT)', async () => {
+    await importar(um(413));
+    const antes = await detalhe(413);
+    await importar(um(413, { price: 200, expectedLiquidPayment: 180 }));
+    const depois = await detalhe(413);
+    expect(depois.versao).toBeGreaterThan(antes.versao);
+    expect(depois.saldoCents).toBe(18000 - 367);
+    await expect(registrar(413, 1000, antes.versao)).rejects.toBeInstanceOf(
+      ResgateLegadoConflitoError,
+    );
+    await expect(registrar(413, 1000, depois.versao)).resolves.toMatchObject({ replay: false });
+  });
+
+  it('an import in flight blocks registration, which then fails on the stale version', async () => {
+    await importar(um(414));
+    const d = await detalhe(414);
+    let registro: Promise<unknown> | undefined;
+    await rig.db.transaction().execute(async (tx) => {
+      // What gravarSnapshotLegado does first: bump every lock row (row locks held to commit).
+      await tx
+        .updateTable('legado_saldos')
+        .set((eb) => ({ versao: eb('versao', '+', 1) }))
+        .execute();
+      registro = registrar(414, 1000, d.versao).catch((e: unknown) => e);
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    expect(await registro).toBeInstanceOf(ResgateLegadoConflitoError);
+    expect((await detalhe(414)).registradoCents).toBe(0);
+  });
+
+  it('real import racing a registration never books against a superseded snapshot', async () => {
+    await importar(um(415));
+    const d = await detalhe(415);
+    const [, reg] = await Promise.allSettled([
+      importar(um(415, { price: 50, expectedLiquidPayment: 45 })),
+      registrar(415, d.saldoCents, d.versao),
+    ]);
+    const depois = await detalhe(415);
+    if (reg.status === 'rejected') {
+      expect(reg.reason).toBeInstanceOf(ResgateLegadoConflitoError);
+      expect(depois.registradoCents).toBe(0);
+    } else {
+      // Registration won the lock: it was booked against the old snapshot, and the
+      // new (smaller) snapshot now flags the excess for review instead of hiding it.
+      expect(depois.registradoCents).toBe(d.saldoCents);
+      expect(depois.motivos).toContain('registrado_excede_saldo');
+    }
+  });
+
+  it('replaying an idempotency key with an edited command is a CONFLICT (registrar and corrigir)', async () => {
+    await importar(um(416));
+    const d = await detalhe(416);
+    const key = randomUUID();
+    const base = {
+      legacyProfileId: 416,
+      valorCents: 1000,
+      dataEfetiva: '2026-12-01',
+      referenciaBancaria: 'E2E-HASH',
+      motivo: 'PIX manual',
+      idempotencyKey: key,
+      versaoEsperada: d.versao,
+    };
+    const r = await registrarTransferencia(rig.db, ATOR, base, now);
+    for (const editado of [{ motivo: 'outro motivo' }, { dataEfetiva: '2026-11-30' }]) {
+      await expect(
+        registrarTransferencia(rig.db, ATOR, { ...base, ...editado }, now),
+      ).rejects.toBeInstanceOf(ResgateLegadoConflitoError);
+    }
+    await expect(
+      registrarTransferencia(rig.db, 'outra@example.test', base, now),
+    ).rejects.toBeInstanceOf(ResgateLegadoConflitoError);
+
+    const d2 = await detalhe(416);
+    const ckey = randomUUID();
+    const corr = {
+      baixaId: r.id,
+      motivo: 'valor errado',
+      idempotencyKey: ckey,
+      versaoEsperada: d2.versao,
+      novo: { valorCents: 900, dataEfetiva: '2026-12-01', referenciaBancaria: 'E2E-HASH' },
+    };
+    await corrigirRegistro(rig.db, ATOR, corr, now);
+    await expect(corrigirRegistro(rig.db, ATOR, corr, now)).resolves.toMatchObject({
+      replay: true,
+    });
+    await expect(
+      corrigirRegistro(rig.db, ATOR, { ...corr, novo: { ...corr.novo, valorCents: 800 } }, now),
+    ).rejects.toBeInstanceOf(ResgateLegadoConflitoError);
+    expect((await detalhe(416)).registradoCents).toBe(900);
+  });
+});

@@ -14,7 +14,7 @@
  * lançamento opcional, na mesma transação. As tabelas são append-only.
  * A auditoria nunca guarda CPF/agência/conta.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sql } from 'kysely';
 import type { Database } from '../../../../src/adapters/database.js';
 
@@ -100,8 +100,8 @@ function saldosCte(snapshotId: string) {
       LEFT JOIN reg ON reg.legacy_profile_id = s.legacy_profile_id
       LEFT JOIN LATERAL (
         SELECT x.nome, x.nome_responsavel FROM legado_beneficiarios x JOIN legado_snapshots sn ON sn.id = x.snapshot_id
-        WHERE x.legacy_profile_id = s.legacy_profile_id ORDER BY sn.importado_em DESC LIMIT 1
-      ) ultimo ON b.snapshot_id IS NULL
+        WHERE x.legacy_profile_id = s.legacy_profile_id AND x.nome IS NOT NULL ORDER BY sn.importado_em DESC LIMIT 1
+      ) ultimo ON true
       WHERE b.snapshot_id IS NOT NULL OR reg.registrado IS NOT NULL
     ), saldos AS (
       SELECT base.*, saldo_original_cents - registrado AS saldo_cents,
@@ -469,6 +469,12 @@ function validarMotivo(motivo: string): string {
   return m;
 }
 
+/** Canonical hash of a write command: a replayed key must carry the very same command. */
+function hashComando(comando: Record<string, unknown>): string {
+  const canonico = JSON.stringify(Object.keys(comando).sort().map((k) => [k, comando[k] ?? null]));
+  return createHash('sha256').update(canonico).digest('hex');
+}
+
 function validarChave(key: string): void {
   if (!/^[A-Za-z0-9:_-]{8,100}$/.test(key)) throw new ResgateLegadoInvalidoError('Chave de idempotência inválida.');
 }
@@ -494,6 +500,7 @@ async function inserirTransferencia(
   d: DadosTransferencia,
   motivo: string,
   idempotencyKey: string,
+  comandoSha256: string,
 ): Promise<string> {
   const s = await carregarSaldo(tx, snapshotId, legacyProfileId);
   if (!s) throw new ResgateLegadoNaoEncontradoError('Beneficiária do 1.0 não encontrada.');
@@ -516,6 +523,7 @@ async function inserirTransferencia(
       motivo,
       ator,
       idempotency_key: idempotencyKey,
+      comando_sha256: comandoSha256,
       snapshot_id: snapshotId,
     })
     .execute();
@@ -543,20 +551,26 @@ export async function registrarTransferencia(
   const dados = validarTransferencia(input, now);
   const motivo = validarMotivo(input.motivo);
   validarChave(input.idempotencyKey);
+  const comando = hashComando({
+    op: 'registrar',
+    ator,
+    legacyProfileId: input.legacyProfileId,
+    valorCents: dados.valorCents,
+    dataEfetiva: dados.dataEfetiva,
+    referenciaBancaria: dados.referenciaBancaria,
+    motivo,
+  });
   return db.transaction().execute(async (tx) => {
     const versao = await travarSaldo(tx, input.legacyProfileId);
     const anterior = await tx
       .selectFrom('legado_baixas')
-      .select(['id', 'legacy_profile_id', 'tipo', 'valor_cents', 'referencia_bancaria'])
+      .select(['id', 'comando_sha256'])
       .where('idempotency_key', '=', input.idempotencyKey)
       .executeTakeFirst();
     if (anterior) {
-      const mesma =
-        anterior.legacy_profile_id === input.legacyProfileId &&
-        anterior.tipo === 'transferencia' &&
-        Number(anterior.valor_cents) === dados.valorCents &&
-        anterior.referencia_bancaria === dados.referenciaBancaria;
-      if (!mesma) throw new ResgateLegadoConflitoError('Chave de idempotência já usada para outro registro.');
+      if (anterior.comando_sha256 !== comando) {
+        throw new ResgateLegadoConflitoError('Chave de idempotência já usada para outro registro.');
+      }
       return { id: anterior.id, replay: true, versao };
     }
     if (versao !== input.versaoEsperada) {
@@ -564,7 +578,16 @@ export async function registrarTransferencia(
     }
     const snapshot = await snapshotAtivo(tx);
     if (!snapshot) throw new ResgateLegadoNaoEncontradoError('Nenhum snapshot do 1.0 importado.');
-    const id = await inserirTransferencia(tx, ator, snapshot.id, input.legacyProfileId, dados, motivo, input.idempotencyKey);
+    const id = await inserirTransferencia(
+      tx,
+      ator,
+      snapshot.id,
+      input.legacyProfileId,
+      dados,
+      motivo,
+      input.idempotencyKey,
+      comando,
+    );
     await tx
       .updateTable('legado_saldos')
       .set({ versao: versao + 1 })
@@ -597,6 +620,7 @@ export async function corrigirRegistro(
   const motivo = validarMotivo(input.motivo);
   const novo = input.novo ? validarTransferencia(input.novo, now) : null;
   validarChave(input.idempotencyKey);
+  const comando = hashComando({ op: 'corrigir', ator, baixaId: input.baixaId, motivo, novo });
   return db.transaction().execute(async (tx) => {
     const original = await tx
       .selectFrom('legado_baixas')
@@ -610,11 +634,11 @@ export async function corrigirRegistro(
     const versao = await travarSaldo(tx, profileId);
     const anterior = await tx
       .selectFrom('legado_baixas')
-      .select(['id', 'reverte_id'])
+      .select(['id', 'reverte_id', 'comando_sha256'])
       .where('idempotency_key', '=', input.idempotencyKey)
       .executeTakeFirst();
     if (anterior) {
-      if (anterior.reverte_id !== original.id) {
+      if (anterior.reverte_id !== original.id || anterior.comando_sha256 !== comando) {
         throw new ResgateLegadoConflitoError('Chave de idempotência já usada para outro registro.');
       }
       const novoAnterior = await tx
@@ -650,11 +674,21 @@ export async function corrigirRegistro(
         motivo,
         ator,
         idempotency_key: input.idempotencyKey,
+        comando_sha256: comando,
         snapshot_id: snapshot.id,
       })
       .execute();
     const novoId = novo
-      ? await inserirTransferencia(tx, ator, snapshot.id, profileId, novo, motivo, `${input.idempotencyKey}:novo`)
+      ? await inserirTransferencia(
+          tx,
+          ator,
+          snapshot.id,
+          profileId,
+          novo,
+          motivo,
+          `${input.idempotencyKey}:novo`,
+          comando,
+        )
       : null;
     await tx
       .updateTable('legado_saldos')

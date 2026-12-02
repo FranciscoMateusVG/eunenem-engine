@@ -318,5 +318,14 @@ describe('money helpers', () => {
   it('labels unknown motivo codes verbatim', () => {
     expect(motivoLabel('pedido_failed')).toBe('pedido com status “failed”');
     expect(motivoLabel('xyz')).toBe('xyz');
+    for (const code of [
+      'pagamento_reatribuido',
+      'valores_inconsistentes',
+      'item_nao_disponivel_em_pedido',
+      'item_inexistente',
+      'provedor_duplicado',
+    ]) {
+      expect(motivoLabel(code)).not.toBe(code);
+    }
   });
 });

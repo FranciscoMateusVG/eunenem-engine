@@ -130,10 +130,39 @@ export function liquidoPagamentoCents(p: PagamentoLegado): number {
 
 const chave = (familia: FamiliaLegado, id: number) => `${familia}:${id}`;
 
+/** Stable identity keys of a payment: `familia:id` and, when present, `provedor:<id>`. */
+export function chavesIdentidade(p: PagamentoLegado): string[] {
+  return [`${p.familia}:${p.id}`, ...(p.stripeOrderId ? [`provedor:${p.stripeOrderId}`] : [])];
+}
+
+/** Values the legacy math cannot be trusted with (originals stay preserved). */
+function valoresInconsistentes(p: PagamentoLegado): boolean {
+  const bruto = floatToCentsLegado(p.price);
+  const liquido = liquidoPagamentoCents(p);
+  return (
+    p.price === null ||
+    p.price < 0 ||
+    p.expectedLiquidPayment < 0 ||
+    p.eunenemFee < 0 ||
+    (p.creditCardFixedFee ?? 0) < 0 ||
+    (p.creditCardVariableFee ?? 0) < 0 ||
+    p.amountPaid < -1 ||
+    p.gatewayFixedFee < -1 ||
+    p.gatewayVariableFee < -1 ||
+    liquido <= 0 ||
+    liquido > bruto
+  );
+}
+
 export function classificarSnapshot(input: {
   pagamentos: readonly PagamentoLegado[];
   pedidos: readonly PedidoLegado[];
   vinculos: readonly VinculoLegado[];
+  /**
+   * Owner (legacy profile) recorded for each identity key in EARLIER snapshots.
+   * A payment whose owner changed is never re-offered: both profiles go to review.
+   */
+  donosAnteriores?: ReadonlyMap<string, number>;
 }): SnapshotClassificado {
   const pedidosPorChave = new Map(input.pedidos.map((p) => [chave(p.familia, p.id), p]));
   const pagamentosPorChave = new Map(input.pagamentos.map((p) => [chave(p.familia, p.id), p]));
@@ -146,13 +175,13 @@ export function classificarSnapshot(input: {
     itensDoPedido.set(pd, [...(itensDoPedido.get(pd) ?? []), pg]);
   }
 
-  const familiasPorProvedor = new Map<string, Set<FamiliaLegado>>();
+  const porProvedor = new Map<string, PagamentoLegado[]>();
   for (const p of input.pagamentos) {
     if (!p.stripeOrderId) continue;
-    const set = familiasPorProvedor.get(p.stripeOrderId) ?? new Set();
-    set.add(p.familia);
-    familiasPorProvedor.set(p.stripeOrderId, set);
+    porProvedor.set(p.stripeOrderId, [...(porProvedor.get(p.stripeOrderId) ?? []), p]);
   }
+  const donosAnteriores = input.donosAnteriores ?? new Map<string, number>();
+  const perfisComPagamentoReatribuido = new Set<number>();
 
   // 1. Pagamentos, isoladamente.
   const motivosPagamento = new Map<string, string[]>();
@@ -162,8 +191,24 @@ export function classificarSnapshot(input: {
     const motivos: string[] = [];
     const pedidos = pedidosDoPagamento.get(k) ?? [];
     let classe: ClassePagamento;
-    if (p.stripeOrderId && (familiasPorProvedor.get(p.stripeOrderId)?.size ?? 0) > 1) {
-      motivos.push('duplicado_entre_familias');
+    const mesmoProvedor = p.stripeOrderId ? (porProvedor.get(p.stripeOrderId) ?? []) : [];
+    if (mesmoProvedor.length > 1) {
+      motivos.push(
+        new Set(mesmoProvedor.map((x) => x.familia)).size > 1 ? 'duplicado_entre_familias' : 'provedor_duplicado',
+      );
+    }
+    for (const id of chavesIdentidade(p)) {
+      const dono = donosAnteriores.get(id);
+      if (dono !== undefined && dono !== p.profileId) {
+        if (!motivos.includes('pagamento_reatribuido')) motivos.push('pagamento_reatribuido');
+        perfisComPagamentoReatribuido.add(dono);
+      }
+    }
+    if ((p.paymentStatus === 4 || pedidos.length > 0) && valoresInconsistentes(p)) {
+      motivos.push('valores_inconsistentes');
+    }
+    if ((p.paymentStatus === 1 || p.paymentStatus === 2) && pedidos.length > 0) {
+      motivos.push('item_nao_disponivel_em_pedido');
     }
     if (p.paymentStatus === 1) classe = 'aguardando_pagamento';
     else if (p.paymentStatus === 2) classe = 'aguardando_liberacao';
@@ -210,6 +255,7 @@ export function classificarSnapshot(input: {
     const motivos: string[] = [];
     const transferido = PEDIDO_TRANSFERIDO.has(pd.status);
     if (itens.length === 0) motivos.push('pedido_sem_itens');
+    if (itens.some((i) => !pagamentosPorChave.has(i))) motivos.push('item_inexistente');
     if (!transferido && !PEDIDO_SOLICITADO.has(pd.status)) motivos.push(`pedido_${pd.status || 'sem_status'}`);
     if (itens.some((i) => (motivosPagamento.get(i)?.length ?? 0) > 0 || classePagamento.get(i) === 'em_revisao')) {
       motivos.push('item_em_revisao');
@@ -278,6 +324,7 @@ export function classificarSnapshot(input: {
       a.bruto += p.brutoCents;
     }
   }
+  for (const profileId of perfisComPagamentoReatribuido) get(profileId).motivos.add('pagamento_reatribuido');
   for (const pd of pedidosClassificados) {
     const a = get(pd.profileId);
     for (const m of pd.motivos) a.motivos.add(m);

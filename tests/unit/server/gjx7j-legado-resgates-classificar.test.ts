@@ -323,4 +323,120 @@ describe('classificarSnapshot', () => {
     expect(r.pagamentos[0]).toMatchObject({ brutoCents: 10000, liquidoCents: 8750 });
     expect(r.beneficiarios.get(1)?.brutoCents).toBe(10000);
   });
+
+  // Review findings on #316 (sunset-reviewer).
+  it.each([
+    1, 2,
+  ])('confirmed request with a linked payment in status %s → review', (paymentStatus) => {
+    const r = classificarSnapshot({
+      pagamentos: [pagamento({ familia: 'nova', id: 1, paymentStatus, expectedLiquidPayment: 90 })],
+      pedidos: [pedido({ familia: 'nova', id: 1, amount: 9000 })],
+      vinculos: [v('nova', 1, 1)],
+    });
+    expect(r.pagamentos[0]?.motivos).toContain('item_nao_disponivel_em_pedido');
+    expect(r.beneficiarios.get(1)).toMatchObject({ emRevisao: true, liquidoSolicitadoCents: 0 });
+  });
+
+  it('request with an orphan item (payment missing) → review even if the amount matches', () => {
+    const r = classificarSnapshot({
+      pagamentos: [pagamento({ familia: 'antiga', id: 1, expectedLiquidPayment: 90 })],
+      pedidos: [pedido({ familia: 'antiga', id: 1, amount: 9000 })],
+      vinculos: [v('antiga', 1, 1), v('antiga', 1, 999)],
+    });
+    expect(r.pedidos[0]?.motivos).toContain('item_inexistente');
+    expect(r.beneficiarios.get(1)).toMatchObject({ emRevisao: true, liquidoSolicitadoCents: 0 });
+  });
+
+  it('duplicate provider id within one family → review', () => {
+    const r = classificarSnapshot({
+      pagamentos: [
+        pagamento({ familia: 'nova', id: 1, expectedLiquidPayment: 90, stripeOrderId: 'cs_syn' }),
+        pagamento({ familia: 'nova', id: 2, expectedLiquidPayment: 90, stripeOrderId: 'cs_syn' }),
+      ],
+      pedidos: [],
+      vinculos: [],
+    });
+    expect(r.pagamentos.map((p) => p.motivos)).toEqual([
+      ['provedor_duplicado'],
+      ['provedor_duplicado'],
+    ]);
+    expect(r.beneficiarios.get(1)).toMatchObject({ emRevisao: true, saldoOriginalCents: 0 });
+  });
+
+  it.each([
+    [{ price: -100, expectedLiquidPayment: 90 }],
+    [{ price: 100, expectedLiquidPayment: 200 }],
+    [{ price: 100, expectedLiquidPayment: -5 }],
+    [{ price: 1, expectedLiquidPayment: 0, paymentType: 'credit_card', creditCardFixedFee: 5 }],
+    [{ amountPaid: -7 }],
+    [{ gatewayFixedFee: -3 }],
+  ])('inconsistent values %o are preserved but quarantined', (money) => {
+    const r = classificarSnapshot({
+      pagamentos: [pagamento({ familia: 'nova', id: 1, ...money })],
+      pedidos: [],
+      vinculos: [],
+    });
+    expect(r.pagamentos[0]?.motivos).toContain('valores_inconsistentes');
+    expect(r.beneficiarios.get(1)).toMatchObject({ emRevisao: true, saldoOriginalCents: 0 });
+  });
+
+  it('a payment owned by another profile in an earlier snapshot → both profiles under review', () => {
+    const r = classificarSnapshot({
+      pagamentos: [
+        pagamento({
+          familia: 'nova',
+          id: 42,
+          profileId: 12,
+          expectedLiquidPayment: 90,
+          stripeOrderId: 'cs_42',
+        }),
+      ],
+      pedidos: [],
+      vinculos: [],
+      donosAnteriores: new Map([['nova:42', 11]]),
+    });
+    expect(r.pagamentos[0]?.motivos).toContain('pagamento_reatribuido');
+    expect(r.beneficiarios.get(12)).toMatchObject({ emRevisao: true, saldoOriginalCents: 0 });
+    expect(r.beneficiarios.get(11)).toMatchObject({ emRevisao: true, saldoOriginalCents: 0 });
+  });
+
+  it('provider id previously seen under another profile (new legacy id) → review', () => {
+    const r = classificarSnapshot({
+      pagamentos: [
+        pagamento({
+          familia: 'nova',
+          id: 77,
+          profileId: 12,
+          expectedLiquidPayment: 90,
+          stripeOrderId: 'cs_42',
+        }),
+      ],
+      pedidos: [],
+      vinculos: [],
+      donosAnteriores: new Map([['provedor:cs_42', 11]]),
+    });
+    expect(r.pagamentos[0]?.motivos).toContain('pagamento_reatribuido');
+    expect(r.beneficiarios.get(11)?.emRevisao).toBe(true);
+  });
+
+  it('same owner as before is not a reassignment', () => {
+    const r = classificarSnapshot({
+      pagamentos: [
+        pagamento({
+          familia: 'nova',
+          id: 42,
+          profileId: 11,
+          expectedLiquidPayment: 90,
+          stripeOrderId: 'cs_42',
+        }),
+      ],
+      pedidos: [],
+      vinculos: [],
+      donosAnteriores: new Map([
+        ['nova:42', 11],
+        ['provedor:cs_42', 11],
+      ]),
+    });
+    expect(r.beneficiarios.get(11)?.emRevisao).toBe(false);
+  });
 });

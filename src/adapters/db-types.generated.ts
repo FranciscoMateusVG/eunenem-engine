@@ -315,6 +315,7 @@ export interface LegadoAuditoria {
 
 export interface LegadoBaixas {
   ator: string;
+  comando_sha256: string;
   criado_em: Generated<Timestamp>;
   data_efetiva: Timestamp;
   id: string;
@@ -350,6 +351,12 @@ export interface LegadoBeneficiarios {
   tipo_conta: string | null;
   titular: string | null;
   transferido_legado_cents: Int8;
+}
+
+export interface LegadoPagamentoDonos {
+  chave: string;
+  legacy_profile_id: number;
+  snapshot_id: string;
 }
 
 export interface LegadoPagamentos {
@@ -926,6 +933,7 @@ export interface DB {
   legado_auditoria: LegadoAuditoria;
   legado_baixas: LegadoBaixas;
   legado_beneficiarios: LegadoBeneficiarios;
+  legado_pagamento_donos: LegadoPagamentoDonos;
   legado_pagamentos: LegadoPagamentos;
   legado_pedido_itens: LegadoPedidoItens;
   legado_pedidos: LegadoPedidos;

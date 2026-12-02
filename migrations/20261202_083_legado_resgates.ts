@@ -15,7 +15,9 @@ import { type Kysely, sql } from 'kysely';
  *     original e os dados bancários históricos (só para o detalhe admin).
  *   - `legado_saldos`: uma linha estável por profile legado, independente do
  *     snapshot. É a linha travada (FOR UPDATE) e versionada ao registrar
- *     transferências.
+ *     transferências; todo import incrementa todas as versões (tela velha ⇒ CONFLICT).
+ *   - `legado_pagamento_donos`: primeiro dono de cada pagamento/ID de provedor;
+ *     mudança de dono entre snapshots vira revisão (nunca nova oferta).
  *   - `legado_baixas` / `legado_auditoria`: append-only (trigger). Correção é
  *     um lançamento reversor; nada é apagado nem editado.
  *
@@ -124,6 +126,16 @@ export async function up(db: Kysely<unknown>): Promise<void> {
     )
   `.execute(db);
 
+  // First profile that owned each payment identity (`familia:id`, `provedor:<id>`).
+  // A later snapshot that moves it to another profile sends both to review.
+  await sql`
+    CREATE TABLE legado_pagamento_donos (
+      chave text PRIMARY KEY,
+      legacy_profile_id integer NOT NULL,
+      snapshot_id uuid NOT NULL REFERENCES legado_snapshots(id)
+    )
+  `.execute(db);
+
   await sql`
     CREATE TABLE legado_saldos (
       legacy_profile_id integer PRIMARY KEY,
@@ -144,6 +156,7 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       motivo text NOT NULL CHECK (btrim(motivo) <> ''),
       ator text NOT NULL,
       idempotency_key text NOT NULL UNIQUE,
+      comando_sha256 text NOT NULL CHECK (comando_sha256 ~ '^[0-9a-f]{64}$'),
       snapshot_id uuid NOT NULL REFERENCES legado_snapshots(id),
       criado_em timestamptz NOT NULL DEFAULT now(),
       CHECK ((tipo = 'transferencia' AND valor_cents > 0 AND reverte_id IS NULL)
@@ -194,6 +207,7 @@ export async function down(db: Kysely<unknown>): Promise<void> {
   await sql`DROP TABLE legado_baixas`.execute(db);
   await sql`DROP FUNCTION legado_append_only()`.execute(db);
   await sql`DROP TABLE legado_saldos`.execute(db);
+  await sql`DROP TABLE legado_pagamento_donos`.execute(db);
   await sql`DROP TABLE legado_beneficiarios`.execute(db);
   await sql`DROP TABLE legado_pedido_itens`.execute(db);
   await sql`DROP TABLE legado_pedidos`.execute(db);
