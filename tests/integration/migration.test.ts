@@ -484,6 +484,33 @@ describe('Migration round-trip', () => {
     //    this sequence must start at the LATEST migration and walk earlier.
     //    Adding a new migration on top REQUIRES prepending its down-step here.
 
+    // 083 legado_* Resgates 1.0 read model (aperture-gjx7j): append-only
+    // baixas/auditoria (incl. TRUNCATE); down drops everything while empty.
+    const existe = async (nome: string) =>
+      (
+        await sql<{ n: number }>`SELECT count(*)::int AS n FROM information_schema.tables
+          WHERE table_name = ${nome}`.execute(db)
+      ).rows[0]?.n === 1;
+    for (const t of [
+      'legado_snapshots',
+      'legado_beneficiarios',
+      'legado_baixas',
+      'legado_auditoria',
+    ]) {
+      expect(await existe(t)).toBe(true);
+    }
+    await expect(sql`TRUNCATE legado_baixas`.execute(db)).rejects.toThrow(/append-only/);
+    await expect(sql`TRUNCATE legado_auditoria`.execute(db)).rejects.toThrow(/append-only/);
+    expect((await migrator.migrateDown()).error).toBeUndefined();
+    for (const t of [
+      'legado_snapshots',
+      'legado_beneficiarios',
+      'legado_baixas',
+      'legado_auditoria',
+    ]) {
+      expect(await existe(t)).toBe(false);
+    }
+
     // 082 recebedores.endereco_* + nfse_emissoes.tomador_endereco (aperture-xdylg).
     const coluna = async (tabela: string, nome: string) =>
       (
