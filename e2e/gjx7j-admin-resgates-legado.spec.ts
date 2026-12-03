@@ -129,12 +129,17 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
       const context = await browser.newContext({ viewport });
       const externas: string[] = [];
       const erros: string[] = [];
-      await context.route('**/*', (route) => {
+      let atrasarRegistro = false;
+      await context.route('**/*', async (route) => {
         const u = new URL(route.request().url());
         if (
           ['localhost', '127.0.0.1'].includes(u.hostname) ||
           ['data:', 'blob:'].includes(u.protocol)
         ) {
+          // Holds a registration in flight long enough to try leaving the modal.
+          if (atrasarRegistro && u.pathname.includes('resgates.registrar')) {
+            await new Promise((r) => setTimeout(r, 2000));
+          }
           return route.continue();
         }
         // The app shell itself loads fonts + Stripe.js on every page (blocked here);
@@ -195,9 +200,25 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
       await expect(
         dialog.getByRole('button', { name: 'Registrar transferência realizada' }),
       ).toHaveCount(0);
+      // Keyboard stays inside the dialog (Tab and Shift+Tab wrap).
+      const focoNoDialogo = () =>
+        page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'));
+      // The page behind is inert (first key: Shift+Tab right after opening).
+      expect(
+        await page.evaluate(() => !!document.querySelector('table')?.closest('[inert]')),
+        'lista atrás do modal fica inert',
+      ).toBe(true);
+      for (let i = 0; i < 12; i++) {
+        await page.keyboard.press(i % 3 === 0 ? 'Shift+Tab' : 'Tab');
+        expect(await focoNoDialogo(), `foco preso no modal (tecla ${i})`).toBe(true);
+      }
       await page.keyboard.press('Escape');
       await expect(dialog).toHaveCount(0);
       await expect(page).toHaveURL(/\/admin\/migrados\/resgates$/);
+      // Focus returns to the link that opened it.
+      expect(
+        await page.evaluate(() => document.activeElement?.closest('tr')?.textContent ?? ''),
+      ).toContain('Carla Dias');
       // Voltar do navegador reabre o modal (o modal vive na URL).
       await page.goBack();
       await expect(dialog).toBeVisible();
@@ -245,6 +266,43 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
         await expect(page.getByText('reversão (correção)')).toBeVisible();
         await expect(page.getByText('corrigida depois')).toBeVisible();
         registrou = true;
+      } else {
+        // Mobile: registro no modal com a requisição presa em voo — voltar,
+        // Esc e Tab não tiram o modal nem o resultado.
+        await page.goto('/admin/migrados/resgates');
+        await page
+          .getByRole('row', { name: /Ana Silva/ })
+          .getByRole('link', { name: 'Ver detalhes' })
+          .click();
+        await expect(dialog.getByText('Ana Silva')).toBeVisible();
+        await dialog.getByRole('button', { name: 'Registrar transferência realizada' }).click();
+        await page.getByLabel(/Valor transferido/).fill('30,00');
+        await page.getByLabel('Data efetiva').fill('2026-12-01');
+        await page.getByLabel(/Referência bancária/).fill('E2E-PIX-0375');
+        await page.getByLabel('Motivo').fill('PIX manual registrado pelo celular');
+        await page.getByRole('button', { name: 'Revisar' }).click();
+        atrasarRegistro = true;
+        await page.getByRole('button', { name: 'Confirmar' }).click();
+        await expect(dialog.getByRole('button', { name: 'Fechar', exact: true })).toBeDisabled();
+        // Leaving the document asks first; in-app back is undone.
+        expect(
+          await page.evaluate(() => {
+            const e = new Event('beforeunload', { cancelable: true });
+            window.dispatchEvent(e);
+            return e.defaultPrevented;
+          }),
+        ).toBe(true);
+        await page.goBack();
+        await page.keyboard.press('Escape');
+        for (let i = 0; i < 6; i++) {
+          await page.keyboard.press('Tab');
+          expect(await focoNoDialogo(), `foco preso com envio em voo (tecla ${i})`).toBe(true);
+        }
+        await expect(dialog).toBeVisible();
+        await expect(page).toHaveURL(/\/admin\/migrados\/resgates\?perfil=201$/);
+        await expect(dialog.getByText('transferência registrada')).toBeVisible({ timeout: 10_000 });
+        atrasarRegistro = false;
+        await expect(dialog.getByRole('button', { name: 'Fechar', exact: true })).toBeEnabled();
       }
       await page.screenshot({
         path: testInfo.outputPath(`resgates-detalhe-${tag}.png`),
@@ -262,6 +320,7 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
     expect(baixas.rows.map((b) => [b.tipo, Number(b.valor)]).sort()).toEqual(
       [
         ['reversao', -5000],
+        ['transferencia', 3000],
         ['transferencia', 4000],
         ['transferencia', 5000],
       ].sort(),

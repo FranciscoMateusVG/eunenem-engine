@@ -247,7 +247,8 @@ export function ResgatesLegadoLista(p: ResgatesListaProps) {
 /**
  * Detail dialog over the list (aperture-vi6zx). Closes on ✕, backdrop or
  * Escape — except while a registration/correction is in flight (`ocupado`),
- * so its result is never lost behind a closed dialog.
+ * so its result is never lost behind a closed dialog. The page behind is
+ * inert, Tab/Shift+Tab cycle inside it, and focus returns to the opener.
  */
 export function ResgateLegadoModal({
   titulo,
@@ -260,24 +261,65 @@ export function ResgateLegadoModal({
   ocupado?: boolean;
   children: ReactNode;
 }) {
+  const raiz = useRef<HTMLDivElement>(null);
   const fechar = useRef<HTMLButtonElement>(null);
+  const painel = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    // Everything outside the dialog becomes inert (no focus, no clicks, hidden
+    // from assistive tech); focus moves in and returns to the opener on close.
+    const anterior = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const inertes: Element[] = [];
+    for (let n: Element | null = raiz.current; n && n !== document.body; n = n.parentElement) {
+      for (const irmao of n.parentElement?.children ?? []) {
+        if (irmao !== n && !irmao.hasAttribute("inert")) {
+          irmao.setAttribute("inert", "");
+          inertes.push(irmao);
+        }
+      }
+    }
     fechar.current?.focus();
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       document.body.style.overflow = overflow;
+      for (const el of inertes) el.removeAttribute("inert");
+      anterior?.focus();
     };
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !ocupado) onFechar();
+      if (e.key !== "Tab" || !painel.current) return;
+      // Keyboard stays inside the dialog: the list underneath is unreachable.
+      const focaveis = [
+        ...painel.current.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ];
+      const primeiro = focaveis[0];
+      const ultimo = focaveis[focaveis.length - 1];
+      if (!primeiro || !ultimo) {
+        // Everything disabled (a write in flight): focus parks on the panel itself.
+        e.preventDefault();
+        painel.current.focus();
+        return;
+      }
+      const ativo = document.activeElement;
+      const dentro = ativo instanceof Node && painel.current.contains(ativo);
+      if (e.shiftKey && (!dentro || ativo === primeiro)) {
+        e.preventDefault();
+        ultimo.focus();
+      } else if (!e.shiftKey && (!dentro || ativo === ultimo)) {
+        e.preventDefault();
+        primeiro.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onFechar, ocupado]);
   return (
     <div
+      ref={raiz}
       role="dialog"
       aria-modal="true"
       aria-labelledby="admin-resgates-legado-modal-titulo"
@@ -291,7 +333,11 @@ export function ResgateLegadoModal({
         onClick={onFechar}
         className="absolute inset-0 bg-ink/30 backdrop-blur-[1px]"
       />
-      <div className="relative flex max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-line bg-paper shadow-lg">
+      <div
+        ref={painel}
+        tabIndex={-1}
+        className="relative flex max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-line bg-paper shadow-lg"
+      >
         <div className="flex items-center justify-between gap-3 border-b border-line bg-cream-2/40 px-4 py-2">
           <p id="admin-resgates-legado-modal-titulo" className={label}>
             {titulo}

@@ -66,6 +66,10 @@ function Lista({ perfilInicial }: { perfilInicial: number | null }) {
   const [comSaldo, setComSaldo] = useState(true);
   const [page, setPage] = useState(1);
   const [perfil, setPerfil] = useState<number | null>(perfilInicial);
+  // A registration/correction in flight pins the modal: history navigation is undone.
+  const ocupado = useRef(false);
+  const perfilAtual = useRef(perfil);
+  perfilAtual.current = perfil;
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (timer.current) clearTimeout(timer.current);
@@ -80,13 +84,22 @@ function Lista({ perfilInicial }: { perfilInicial: number | null }) {
   useEffect(() => {
     if (perfilInicial !== null) window.history.replaceState(null, "", `${BASE}?perfil=${perfilInicial}`);
     else setPerfil(perfilDaBusca(window.location.search));
-    const onPop = () => setPerfil(perfilDaBusca(window.location.search));
+    const onPop = () => {
+      if (ocupado.current && perfilAtual.current !== null) {
+        window.history.pushState(null, "", `${BASE}?perfil=${perfilAtual.current}`);
+        return;
+      }
+      setPerfil(perfilDaBusca(window.location.search));
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, [perfilInicial]);
   const abrir = useCallback((id: number) => {
     window.history.pushState(null, "", `${BASE}?perfil=${id}`);
     setPerfil(id);
+  }, []);
+  const marcarOcupado = useCallback((v: boolean) => {
+    ocupado.current = v;
   }, []);
   const fechar = useCallback(() => {
     window.history.pushState(null, "", BASE);
@@ -134,12 +147,27 @@ function Lista({ perfilInicial }: { perfilInicial: number | null }) {
         onPage={setPage}
         onVerDetalhes={abrir}
       />
-      {perfil !== null && <Detalhe key={perfil} legacyProfileId={perfil} onFechar={fechar} />}
+      {perfil !== null && (
+        <Detalhe
+          key={perfil}
+          legacyProfileId={perfil}
+          onFechar={fechar}
+          onOcupado={marcarOcupado}
+        />
+      )}
     </>
   );
 }
 
-function Detalhe({ legacyProfileId, onFechar }: { legacyProfileId: number; onFechar: () => void }) {
+function Detalhe({
+  legacyProfileId,
+  onFechar,
+  onOcupado,
+}: {
+  legacyProfileId: number;
+  onFechar: () => void;
+  onOcupado: (ocupado: boolean) => void;
+}) {
   const utils = trpc.useUtils();
   const query = trpc.admin.usuarios.legado.resgates.detalhe.useQuery({ legacyProfileId });
   const [formKey, setFormKey] = useState(0);
@@ -151,12 +179,24 @@ function Detalhe({ legacyProfileId, onFechar }: { legacyProfileId: number; onFec
   const corrigir = trpc.admin.usuarios.legado.resgates.corrigir.useMutation({ onSuccess: refresh });
   const hoje = hojeSaoPaulo();
   const d = query.data;
+  const ocupado = registrar.isPending || corrigir.isPending;
+  useEffect(() => {
+    onOcupado(ocupado);
+    if (!ocupado) return () => onOcupado(false);
+    // Leaving the page (reload, back past the app) asks first while a write is in flight.
+    const segurar = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", segurar);
+    return () => {
+      window.removeEventListener("beforeunload", segurar);
+      onOcupado(false);
+    };
+  }, [ocupado, onOcupado]);
 
   return (
     <ResgateLegadoModal
       titulo={`Perfil 1.0 #${legacyProfileId}`}
       onFechar={onFechar}
-      ocupado={registrar.isPending || corrigir.isPending}
+      ocupado={ocupado}
     >
       {query.isLoading ? (
         <p className="text-[13px] text-ink-soft">Carregando…</p>

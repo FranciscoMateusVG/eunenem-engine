@@ -217,7 +217,7 @@ describe('detail modal (aperture-vi6zx)', () => {
     const page = src('pages/AdminResgatesLegadoPage.tsx');
     expect(page).toContain('<ResgateLegadoModal');
     expect(page).toMatch(
-      /<Detalhe key=\{perfil\} legacyProfileId=\{perfil\} onFechar=\{fechar\} \/>/,
+      /<Detalhe\s+key=\{perfil\}\s+legacyProfileId=\{perfil\}\s+onFechar=\{fechar\}/,
     );
     expect(page).not.toContain('voltar para a lista');
     // Same write guarantees as before: the server's version travels with every write.
