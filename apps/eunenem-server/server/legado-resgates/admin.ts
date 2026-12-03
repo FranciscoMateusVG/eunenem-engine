@@ -78,14 +78,31 @@ interface LinhaSaldo {
   versao: number;
 }
 
+/** Narrows `saldosCte` before any per-row work: the result is the same rows `WHERE`-filtered afterwards. */
+interface EscopoSaldos {
+  /** Only saldo > 0. Baixas never sum below zero, so saldo > 0 ⇒ present with saldo_original_cents > 0. */
+  readonly comSaldo?: boolean;
+  readonly legacyProfileId?: number;
+}
+
 /**
- * Every profile with a lock row: active-snapshot figures (or zero + review if
- * it vanished from the active snapshot while holding baixas) and live baixas.
+ * Every profile in the active snapshot plus every profile holding baixas that
+ * vanished from it (zero + review), with live baixas.
+ *
+ * Shaped for the read model's indexes (aperture-vi6zx): active rows come from
+ * `legado_beneficiarios` by (snapshot_id, …) — the partial `com_saldo` index
+ * when `comSaldo` — and the name fallback from older snapshots only runs for
+ * rows without a name (One-Time Filter), by `legado_beneficiarios_profile_idx`.
+ * It used to run for all ~20k profiles on every request, each probe scanning
+ * the whole primary key.
  */
-function saldosCte(snapshotId: string) {
+function saldosCte(snapshotId: string, escopo: EscopoSaldos = {}) {
+  const id = escopo.legacyProfileId;
+  const doPerfil = (col: string) => (id === undefined ? sql`true` : sql`${sql.ref(col)} = ${id}`);
   return sql`
     WITH reg AS (
-      SELECT legacy_profile_id, sum(valor_cents) AS registrado FROM legado_baixas GROUP BY legacy_profile_id
+      SELECT legacy_profile_id, sum(valor_cents) AS registrado FROM legado_baixas
+      WHERE ${doPerfil('legacy_profile_id')} GROUP BY legacy_profile_id
     ), desatualizadas AS (
       -- Live (never reversed) transfers booked on a snapshot whose money picture for
       -- this profile differs from the active one: needs explicit reconciliation.
@@ -93,28 +110,41 @@ function saldosCte(snapshotId: string) {
       FROM legado_baixas t
       LEFT JOIN legado_beneficiarios antes ON antes.snapshot_id = t.snapshot_id AND antes.legacy_profile_id = t.legacy_profile_id
       LEFT JOIN legado_beneficiarios agora ON agora.snapshot_id = ${snapshotId} AND agora.legacy_profile_id = t.legacy_profile_id
-      WHERE t.tipo = 'transferencia'
+      WHERE t.tipo = 'transferencia' AND ${doPerfil('t.legacy_profile_id')}
         AND NOT EXISTS (SELECT 1 FROM legado_baixas r WHERE r.reverte_id = t.id)
         AND antes.fingerprint_financeiro IS DISTINCT FROM agora.fingerprint_financeiro
+    ), linhas AS (
+      SELECT b.legacy_profile_id, true AS presente, b.nome, b.nome_responsavel, b.tem_conta_bancaria,
+        b.bruto_cents, b.liquido_solicitado_cents, b.liquido_disponivel_cents, b.taxa_resgate_cents,
+        b.saldo_original_cents, b.transferido_legado_cents, b.em_revisao, b.motivos
+      FROM legado_beneficiarios b
+      WHERE b.snapshot_id = ${snapshotId} AND ${doPerfil('b.legacy_profile_id')}
+        AND ${escopo.comSaldo ? sql`b.saldo_original_cents > 0` : sql`true`}
+      UNION ALL
+      SELECT reg.legacy_profile_id, false, NULL, NULL, false, 0, 0, 0, 0, 0, 0, true, '{}'
+      FROM reg
+      WHERE ${escopo.comSaldo ? sql`false` : sql`true`}
+        AND NOT EXISTS (
+          SELECT 1 FROM legado_beneficiarios b WHERE b.snapshot_id = ${snapshotId} AND b.legacy_profile_id = reg.legacy_profile_id
+        )
     ), base AS (
-      SELECT s.legacy_profile_id, s.versao, b.snapshot_id IS NOT NULL AS presente,
-        coalesce(b.nome, ultimo.nome) AS nome, coalesce(b.nome_responsavel, ultimo.nome_responsavel) AS nome_responsavel,
-        coalesce(b.tem_conta_bancaria, false) AS tem_conta_bancaria,
-        coalesce(b.bruto_cents, 0) AS bruto_cents, coalesce(b.liquido_solicitado_cents, 0) AS liquido_solicitado_cents,
-        coalesce(b.liquido_disponivel_cents, 0) AS liquido_disponivel_cents, coalesce(b.taxa_resgate_cents, 0) AS taxa_resgate_cents,
-        coalesce(b.saldo_original_cents, 0) AS saldo_original_cents, coalesce(b.transferido_legado_cents, 0) AS transferido_legado_cents,
-        coalesce(b.em_revisao, true) AS em_revisao, coalesce(b.motivos, '{}') AS motivos,
+      SELECT l.legacy_profile_id, s.versao, l.presente,
+        coalesce(l.nome, ultimo.nome) AS nome, coalesce(l.nome_responsavel, ultimo.nome_responsavel) AS nome_responsavel,
+        l.tem_conta_bancaria, l.bruto_cents, l.liquido_solicitado_cents, l.liquido_disponivel_cents, l.taxa_resgate_cents,
+        l.saldo_original_cents, l.transferido_legado_cents, l.em_revisao, l.motivos,
         coalesce(reg.registrado, 0) AS registrado,
         des.legacy_profile_id IS NOT NULL AS desatualizado
-      FROM legado_saldos s
-      LEFT JOIN desatualizadas des ON des.legacy_profile_id = s.legacy_profile_id
-      LEFT JOIN legado_beneficiarios b ON b.snapshot_id = ${snapshotId} AND b.legacy_profile_id = s.legacy_profile_id
-      LEFT JOIN reg ON reg.legacy_profile_id = s.legacy_profile_id
+      FROM linhas l
+      JOIN legado_saldos s ON s.legacy_profile_id = l.legacy_profile_id
+      LEFT JOIN desatualizadas des ON des.legacy_profile_id = l.legacy_profile_id
+      LEFT JOIN reg ON reg.legacy_profile_id = l.legacy_profile_id
       LEFT JOIN LATERAL (
+        -- The active snapshot is the latest import, so a named active row is its own
+        -- "latest name": the fallback only matters when the active row has none.
         SELECT x.nome, x.nome_responsavel FROM legado_beneficiarios x JOIN legado_snapshots sn ON sn.id = x.snapshot_id
-        WHERE x.legacy_profile_id = s.legacy_profile_id AND x.nome IS NOT NULL ORDER BY sn.importado_em DESC LIMIT 1
+        WHERE l.nome IS NULL AND x.legacy_profile_id = l.legacy_profile_id AND x.nome IS NOT NULL
+        ORDER BY sn.importado_em DESC LIMIT 1
       ) ultimo ON true
-      WHERE b.snapshot_id IS NOT NULL OR reg.registrado IS NOT NULL
     ), saldos AS (
       SELECT base.*, saldo_original_cents - registrado AS saldo_cents,
         motivos
@@ -156,6 +186,8 @@ export interface PaginaResgates {
   readonly items: ItemListaResgate[];
   readonly totalCount: number;
   readonly counts: Record<StatusResgateLegado, number>;
+  /** Profiles with saldo > 0 (the default view), regardless of the other filters. */
+  readonly comSaldoCount: number;
   readonly totais: { saldoOriginalCents: number; registradoCents: number; saldoCents: number };
 }
 
@@ -169,7 +201,7 @@ const zeroCounts = (): Record<StatusResgateLegado, number> => ({
 
 export async function listarResgates(
   db: Database,
-  input: { busca?: string; status?: StatusResgateLegado; page: number; pageSize: number },
+  input: { busca?: string; status?: StatusResgateLegado; comSaldo?: boolean; page: number; pageSize: number },
 ): Promise<PaginaResgates> {
   const snapshot = await snapshotAtivo(db);
   if (!snapshot) {
@@ -178,6 +210,7 @@ export async function listarResgates(
       items: [],
       totalCount: 0,
       counts: zeroCounts(),
+      comSaldoCount: 0,
       totais: { saldoOriginalCents: 0, registradoCents: 0, saldoCents: 0 },
     };
   }
@@ -189,24 +222,37 @@ export async function listarResgates(
       ? sql`true`
       : sql`(legacy_profile_id = ${id} OR nome ILIKE ${like} OR nome_responsavel ILIKE ${like})`;
   const filtroStatus = input.status ? sql`status = ${input.status}` : sql`true`;
+  const filtroSaldo = input.comSaldo ? sql`saldo_cents > 0` : sql`true`;
 
   const pagina = await sql<LinhaSaldo>`
-    ${saldosCte(snapshot.id)}
-    SELECT ${SELECT_SALDO} FROM saldos WHERE ${filtroBusca} AND ${filtroStatus}
+    ${saldosCte(snapshot.id, { comSaldo: input.comSaldo })}
+    SELECT ${SELECT_SALDO} FROM saldos WHERE ${filtroBusca} AND ${filtroStatus} AND ${filtroSaldo}
     ORDER BY legacy_profile_id LIMIT ${input.pageSize} OFFSET ${(input.page - 1) * input.pageSize}
   `.execute(db);
-  const agregados = await sql<{ status: StatusResgateLegado; n: number; original: string; registrado: string; saldo: string; filtrado: number }>`
+  const agregados = await sql<{
+    status: StatusResgateLegado;
+    n: number;
+    original: string;
+    registrado: string;
+    saldo: string;
+    filtrado: number;
+    com_saldo: number;
+  }>`
     ${saldosCte(snapshot.id)}
     SELECT status, count(*)::int AS n, sum(saldo_original_cents)::text AS original, sum(registrado)::text AS registrado,
-      sum(saldo_cents)::text AS saldo, count(*) FILTER (WHERE ${filtroBusca} AND ${filtroStatus})::int AS filtrado
+      sum(saldo_cents)::text AS saldo,
+      count(*) FILTER (WHERE ${filtroBusca} AND ${filtroStatus} AND ${filtroSaldo})::int AS filtrado,
+      count(*) FILTER (WHERE saldo_cents > 0)::int AS com_saldo
     FROM saldos GROUP BY status
   `.execute(db);
 
   const counts = zeroCounts();
   const totais = { saldoOriginalCents: 0, registradoCents: 0, saldoCents: 0 };
   let totalCount = 0;
+  let comSaldoCount = 0;
   for (const a of agregados.rows) {
     counts[a.status] = a.n;
+    comSaldoCount += a.com_saldo;
     totais.saldoOriginalCents += Number(a.original);
     totais.registradoCents += Number(a.registrado);
     totais.saldoCents += Number(a.saldo);
@@ -226,13 +272,14 @@ export async function listarResgates(
     })),
     totalCount,
     counts,
+    comSaldoCount,
     totais,
   };
 }
 
 async function carregarSaldo(db: Database, snapshotId: string, legacyProfileId: number): Promise<LinhaSaldo | null> {
   const r = await sql<LinhaSaldo>`
-    ${saldosCte(snapshotId)} SELECT ${SELECT_SALDO} FROM saldos WHERE legacy_profile_id = ${legacyProfileId}
+    ${saldosCte(snapshotId, { legacyProfileId })} SELECT ${SELECT_SALDO} FROM saldos WHERE legacy_profile_id = ${legacyProfileId}
   `.execute(db);
   return r.rows[0] ?? null;
 }

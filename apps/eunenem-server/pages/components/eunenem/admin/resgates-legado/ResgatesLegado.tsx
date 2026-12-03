@@ -1,7 +1,7 @@
 // aperture-gjx7j — "Resgates 1.0" render components. Pure renderers plus the
 // two small forms; data/mutations live in AdminResgatesLegadoPage.
 
-import { useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { formatBRL } from "@/lib/formatBRL";
 import {
   CLASSE_PAGAMENTO,
@@ -99,9 +99,14 @@ export interface ResgatesListaProps {
   onBusca: (v: string) => void;
   status: StatusResgateLegado | "";
   onStatus: (v: StatusResgateLegado | "") => void;
+  /** Default view: only profiles with saldo > 0 (aperture-vi6zx). */
+  comSaldo: boolean;
+  onComSaldo: (v: boolean) => void;
   page: number;
   pageSize: number;
   onPage: (p: number) => void;
+  /** Opens the detail modal over the list. */
+  onVerDetalhes: (legacyProfileId: number) => void;
 }
 
 export function ResgatesLegadoLista(p: ResgatesListaProps) {
@@ -134,6 +139,18 @@ export function ResgatesLegadoLista(p: ResgatesListaProps) {
             className={input}
           />
         </label>
+        <label className="flex min-w-[180px] flex-col gap-1">
+          <span className={label}>Mostrar</span>
+          <select
+            id="admin-resgates-legado-saldo"
+            value={p.comSaldo ? "com_saldo" : "todos"}
+            onChange={(e) => p.onComSaldo(e.target.value === "com_saldo")}
+            className={input}
+          >
+            <option value="com_saldo">Com saldo{data ? ` (${data.comSaldoCount})` : ""}</option>
+            <option value="todos">Todos{data ? ` (${STATUS_ORDEM.reduce((n, s) => n + data.counts[s], 0)})` : ""}</option>
+          </select>
+        </label>
         <label className="flex min-w-[200px] flex-col gap-1">
           <span className={label}>Status</span>
           <select
@@ -142,7 +159,7 @@ export function ResgatesLegadoLista(p: ResgatesListaProps) {
             onChange={(e) => p.onStatus(e.target.value as StatusResgateLegado | "")}
             className={input}
           >
-            <option value="">Todos</option>
+            <option value="">Todos os status</option>
             {STATUS_ORDEM.map((s) => (
               <option key={s} value={s}>
                 {STATUS_RESGATE_LEGADO[s].label}
@@ -193,7 +210,15 @@ export function ResgatesLegadoLista(p: ResgatesListaProps) {
                 <td className="px-3 py-2 text-right tabular-nums">{formatBRL(i.registradoCents)}</td>
                 <td className="px-3 py-2 text-right font-semibold tabular-nums">{formatBRL(i.saldoCents)}</td>
                 <td className="px-3 py-2 text-right">
-                  <a className="underline hover:text-plum" href={`/admin/migrados/resgates/${i.legacyProfileId}`}>
+                  <a
+                    className="underline hover:text-plum"
+                    href={`/admin/migrados/resgates?perfil=${i.legacyProfileId}`}
+                    onClick={(e) => {
+                      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                      e.preventDefault();
+                      p.onVerDetalhes(i.legacyProfileId);
+                    }}
+                  >
                     Ver detalhes
                   </a>
                 </td>
@@ -216,6 +241,68 @@ export function ResgatesLegadoLista(p: ResgatesListaProps) {
         </div>
       </div>
     </section>
+  );
+}
+
+/**
+ * Detail dialog over the list (aperture-vi6zx). Closes on ✕, backdrop or
+ * Escape — except while a registration/correction is in flight (`ocupado`),
+ * so its result is never lost behind a closed dialog.
+ */
+export function ResgateLegadoModal({
+  titulo,
+  onFechar,
+  ocupado = false,
+  children,
+}: {
+  titulo: string;
+  onFechar: () => void;
+  ocupado?: boolean;
+  children: ReactNode;
+}) {
+  const fechar = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    fechar.current?.focus();
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = overflow;
+    };
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !ocupado) onFechar();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onFechar, ocupado]);
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="admin-resgates-legado-modal-titulo"
+      className="fixed inset-0 z-50 flex items-start justify-center p-2 sm:p-6"
+    >
+      <button
+        type="button"
+        aria-label="Fechar detalhes"
+        tabIndex={-1}
+        disabled={ocupado}
+        onClick={onFechar}
+        className="absolute inset-0 bg-ink/30 backdrop-blur-[1px]"
+      />
+      <div className="relative flex max-h-full w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-line bg-paper shadow-lg">
+        <div className="flex items-center justify-between gap-3 border-b border-line bg-cream-2/40 px-4 py-2">
+          <p id="admin-resgates-legado-modal-titulo" className={label}>
+            {titulo}
+          </p>
+          <button ref={fechar} type="button" className={button} disabled={ocupado} onClick={onFechar}>
+            Fechar
+          </button>
+        </div>
+        <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-5">{children}</div>
+      </div>
+    </div>
   );
 }
 

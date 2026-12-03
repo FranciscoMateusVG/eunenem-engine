@@ -366,6 +366,8 @@ const legacyUsersRouter = t.router({
         z.object({
           busca: z.string().max(120).regex(LEGADO_RESGATES_BUSCA_SEGURA).optional(),
           status: z.enum(STATUS_RESGATE_LEGADO).optional(),
+          /** Only saldo > 0 — the screen's default view (aperture-vi6zx). */
+          comSaldo: z.boolean().optional(),
           page: z.number().int().min(1).max(100_000),
           pageSize: z.number().int().min(1).max(100),
         }),

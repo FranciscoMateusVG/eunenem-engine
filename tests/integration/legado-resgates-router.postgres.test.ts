@@ -21,8 +21,12 @@ beforeAll(async () => {
   await gravarSnapshotLegado(
     rig.db,
     leituraSintetica({
-      pagamentos: [pagamentoSintetico({ familia: 'nova', id: 1, profileId: 301 })],
-      perfis: [perfilSintetico(301, 'Flora Nunes')],
+      pagamentos: [
+        pagamentoSintetico({ familia: 'nova', id: 1, profileId: 301 }),
+        // Refunded only: no saldo (outside the default "com saldo" view).
+        pagamentoSintetico({ familia: 'nova', id: 2, profileId: 302, paymentStatus: 6 }),
+      ],
+      perfis: [perfilSintetico(301, 'Flora Nunes'), perfilSintetico(302, 'Gina Prado')],
       contas: [contaSintetica(301)],
     }),
     {
@@ -122,5 +126,20 @@ describe('admin.usuarios.legado.resgates — admin flow', () => {
     });
     expect(c.novoId).toBeNull();
     expect((await r.detalhe({ legacyProfileId: 301 })).registradoCents).toBe(0);
+  });
+
+  it('comSaldo (the default view) lists only saldo > 0 and reports its count (aperture-vi6zx)', async () => {
+    const r = caller().admin.usuarios.legado.resgates;
+    const todos = await r.listar({ page: 1, pageSize: 100 });
+    const comSaldo = await r.listar({ comSaldo: true, page: 1, pageSize: 100 });
+    const esperado = todos.items.filter((i) => i.saldoCents > 0);
+    expect(esperado.length).toBeGreaterThan(0);
+    expect(esperado.length).toBeLessThan(todos.items.length);
+    expect(comSaldo.items).toEqual(esperado);
+    expect(comSaldo.totalCount).toBe(esperado.length);
+    expect(comSaldo.comSaldoCount).toBe(esperado.length);
+    expect(todos.comSaldoCount).toBe(esperado.length);
+    expect(comSaldo.counts).toEqual(todos.counts);
+    expect(comSaldo.totais).toEqual(todos.totais);
   });
 });

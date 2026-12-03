@@ -484,6 +484,23 @@ describe('Migration round-trip', () => {
     //    this sequence must start at the LATEST migration and walk earlier.
     //    Adding a new migration on top REQUIRES prepending its down-step here.
 
+    // 084 legado_* read indexes (aperture-vi6zx): additive, down drops only them.
+    const indice = async (nome: string) =>
+      (
+        await sql<{
+          n: number;
+        }>`SELECT count(*)::int AS n FROM pg_indexes WHERE indexname = ${nome}`.execute(db)
+      ).rows[0]?.n === 1;
+    const indices084 = [
+      'legado_beneficiarios_profile_idx',
+      'legado_beneficiarios_com_saldo_idx',
+      'legado_pedido_itens_pagamento_idx',
+    ];
+    for (const i of indices084) expect(await indice(i)).toBe(true);
+    expect((await migrator.migrateDown()).error).toBeUndefined();
+    for (const i of indices084) expect(await indice(i)).toBe(false);
+    expect(await indice('legado_beneficiarios_pkey')).toBe(true);
+
     // 083 legado_* Resgates 1.0 read model (aperture-gjx7j): append-only
     // baixas/auditoria (incl. TRUNCATE); down drops everything while empty.
     const existe = async (nome: string) =>

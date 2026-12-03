@@ -78,6 +78,7 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
           pagamentoSintetico({ familia: 'nova', id: 3, profileId: 203 }),
           pagamentoSintetico({ familia: 'nova', id: 4, profileId: 203 }),
           pagamentoSintetico({ familia: 'nova', id: 5, profileId: 204 }),
+          pagamentoSintetico({ familia: 'nova', id: 6, profileId: 205 }),
         ],
         pedidos: [
           pedidoSintetico({ familia: 'antiga', id: 1, profileId: 202, amount: 9000 }),
@@ -88,16 +89,25 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
             amount: 9000,
             status: 'unknown',
           }),
+          pedidoSintetico({
+            familia: 'nova',
+            id: 2,
+            profileId: 205,
+            amount: 9000,
+            status: 'transferred',
+          }),
         ],
         vinculos: [
           { familia: 'antiga', pedidoId: 1, pagamentoId: 1 },
           { familia: 'nova', pedidoId: 1, pagamentoId: 4 },
+          { familia: 'nova', pedidoId: 2, pagamentoId: 6 },
         ],
         perfis: [
           perfilSintetico(201, 'Ana Silva'),
           perfilSintetico(202, 'Bruna Costa'),
           perfilSintetico(203, 'Carla Dias'),
           perfilSintetico(204, 'Dora Lima'),
+          perfilSintetico(205, 'Eva Rocha'),
         ],
         contas: [contaSintetica(201), contaSintetica(202), contaSintetica(203)],
       }),
@@ -142,11 +152,17 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
         if (r.status() >= 500) erros.push(`HTTP ${r.status()} ${new URL(r.url()).pathname}`);
       });
 
-      // Lista: sub-aba, busca, status.
+      // Lista: sub-aba, padrão "com saldo" (aperture-vi6zx), Todos, busca, status.
       await page.goto('/admin/migrados');
       await page.getByRole('link', { name: 'Resgates 1.0' }).click();
       await expect(page).toHaveURL(/\/admin\/migrados\/resgates$/);
       await expect(page.getByText('Ver detalhes')).toHaveCount(4);
+      await expect(page.getByText('Eva Rocha')).toHaveCount(0);
+      await expect(page.getByLabel('Mostrar')).toHaveValue('com_saldo');
+      await page.getByLabel('Mostrar').selectOption('todos');
+      await expect(page.getByText('Ver detalhes')).toHaveCount(5);
+      await expect(page.getByText('Eva Rocha')).toBeVisible();
+      await page.getByLabel('Mostrar').selectOption('com_saldo');
       await page.getByLabel('Status').selectOption('em_revisao');
       await expect(page.getByText('Carla Dias')).toBeVisible();
       await expect(page.getByText('Ver detalhes')).toHaveCount(1);
@@ -162,18 +178,44 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
       });
       await semOverflow(page, `lista ${tag}`);
 
-      // Em revisão: detalhe visível, registro bloqueado.
-      await page.goto('/admin/migrados/resgates/203');
-      await expect(page.getByText('pedido com status “unknown”').first()).toBeVisible();
-      await expect(page.getByText('Registro bloqueado: o saldo está em revisão.')).toBeVisible();
+      // Em revisão: "Ver detalhes" abre o modal SOBRE a lista (sem navegar);
+      // registro bloqueado; Esc fecha e volta a URL da lista.
+      const dialog = page.getByRole('dialog');
+      await page
+        .getByRole('row', { name: /Carla Dias/ })
+        .getByRole('link', { name: 'Ver detalhes' })
+        .click();
+      await expect(dialog).toBeVisible();
+      await expect(page).toHaveURL(/\/admin\/migrados\/resgates\?perfil=203$/);
+      await expect(page.getByText('Ver detalhes'), 'a lista continua atrás do modal').toHaveCount(
+        4,
+      );
+      await expect(dialog.getByText('pedido com status “unknown”').first()).toBeVisible();
+      await expect(dialog.getByText('Registro bloqueado: o saldo está em revisão.')).toBeVisible();
       await expect(
-        page.getByRole('button', { name: 'Registrar transferência realizada' }),
+        dialog.getByRole('button', { name: 'Registrar transferência realizada' }),
       ).toHaveCount(0);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(page).toHaveURL(/\/admin\/migrados\/resgates$/);
+      // Voltar do navegador reabre o modal (o modal vive na URL).
+      await page.goBack();
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: 'Fechar', exact: true }).click();
+      await expect(dialog).toHaveCount(0);
 
-      // Detalhe + registro (uma vez, no desktop) + correção.
+      // O link antigo /resgates/:id vira lista + modal.
       await page.goto('/admin/migrados/resgates/202');
-      await expect(page.getByText('Bruna Costa')).toBeVisible();
-      await expect(page.getByText('CPF: 00000000002')).toBeVisible();
+      await expect(page).toHaveURL(/\/admin\/migrados\/resgates\?perfil=202$/);
+      await expect(dialog.getByText('Bruna Costa')).toBeVisible();
+
+      // Deep-link + registro (uma vez, no desktop) + correção, tudo no modal.
+      await page.goto('/admin/migrados/resgates?perfil=202');
+      await expect(dialog.getByText('Bruna Costa')).toBeVisible();
+      await expect(dialog.getByText('CPF: 00000000002')).toBeVisible();
+      await expect(page.getByText('Ver detalhes'), 'a lista continua atrás do modal').toHaveCount(
+        4,
+      );
       if (!registrou) {
         await page.getByRole('button', { name: 'Registrar transferência realizada' }).click();
         await expect(page.getByText('Este registro não envia dinheiro.')).toBeVisible();

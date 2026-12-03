@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AdminShell } from "@/components/eunenem/admin/AdminShell";
 import type { StatusResgateLegado } from "@/components/eunenem/admin/resgates-legado/contract";
 import {
@@ -6,22 +6,34 @@ import {
   MigradosTabs,
   RegistrarTransferencia,
   ResgateLegadoDetalhe,
+  ResgateLegadoModal,
   ResgatesLegadoLista,
 } from "@/components/eunenem/admin/resgates-legado/ResgatesLegado";
 import { trpc } from "@/lib/trpc";
 
-// /admin/migrados/resgates[/:id] — "Legado e migração → Resgates 1.0" (aperture-gjx7j).
+// /admin/migrados/resgates[?perfil=:id] — "Legado e migração → Resgates 1.0" (aperture-gjx7j).
 //
 // Saldos do EuNeném 1.0 importados de um snapshot do MySQL legado. A única
 // escrita é REGISTRAR uma transferência já feita por fora (nunca envia
 // dinheiro) e corrigi-la por lançamento reversor. Status, saldos e bloqueios
 // vêm do servidor.
+//
+// aperture-vi6zx: a lista abre só "com saldo" por padrão; o detalhe abre em
+// modal sobre a lista (deep-link `?perfil=`); o antigo /resgates/:id abre o
+// mesmo modal.
 
 const PAGE_SIZE = 50;
 const DEBOUNCE_MS = 300;
+const BASE = "/admin/migrados/resgates";
 
 function hojeSaoPaulo(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date());
+}
+
+/** `?perfil=` of a URL search string, when it is a valid legacy profile id. */
+export function perfilDaBusca(search: string): number | null {
+  const v = new URLSearchParams(search).get("perfil");
+  return v && /^[1-9]\d{0,9}$/.test(v) ? Number(v) : null;
 }
 
 export function AdminResgatesLegadoPage({ legacyProfileId }: { legacyProfileId?: number }) {
@@ -32,9 +44,7 @@ export function AdminResgatesLegadoPage({ legacyProfileId }: { legacyProfileId?:
       breadcrumb={[
         { label: "admin", href: "/admin" },
         { label: "legado e migração", href: "/admin/migrados" },
-        ...(legacyProfileId
-          ? [{ label: "resgates 1.0", href: "/admin/migrados/resgates" }, { label: `perfil #${legacyProfileId}` }]
-          : [{ label: "resgates 1.0" }]),
+        { label: "resgates 1.0" },
       ]}
       bcContext={<>snapshot EuNeném 1.0 · registro manual</>}
     >
@@ -43,17 +53,19 @@ export function AdminResgatesLegadoPage({ legacyProfileId }: { legacyProfileId?:
           <h1 className="text-[18px] font-semibold tracking-tight text-ink">Legado e migração</h1>
           <MigradosTabs active="resgates" />
         </header>
-        {legacyProfileId ? <Detalhe legacyProfileId={legacyProfileId} /> : <Lista />}
+        <Lista perfilInicial={legacyProfileId ?? null} />
       </section>
     </AdminShell>
   );
 }
 
-function Lista() {
+function Lista({ perfilInicial }: { perfilInicial: number | null }) {
   const [busca, setBusca] = useState("");
   const [buscaDebounced, setBuscaDebounced] = useState("");
   const [status, setStatus] = useState<StatusResgateLegado | "">("");
+  const [comSaldo, setComSaldo] = useState(true);
   const [page, setPage] = useState(1);
+  const [perfil, setPerfil] = useState<number | null>(perfilInicial);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (timer.current) clearTimeout(timer.current);
@@ -62,10 +74,30 @@ function Lista() {
       if (timer.current) clearTimeout(timer.current);
     };
   }, [busca]);
+
+  // The modal lives in the URL: `?perfil=` opens it, back/forward follow it,
+  // and the old /resgates/:id link is rewritten to the list + modal.
+  useEffect(() => {
+    if (perfilInicial !== null) window.history.replaceState(null, "", `${BASE}?perfil=${perfilInicial}`);
+    else setPerfil(perfilDaBusca(window.location.search));
+    const onPop = () => setPerfil(perfilDaBusca(window.location.search));
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [perfilInicial]);
+  const abrir = useCallback((id: number) => {
+    window.history.pushState(null, "", `${BASE}?perfil=${id}`);
+    setPerfil(id);
+  }, []);
+  const fechar = useCallback(() => {
+    window.history.pushState(null, "", BASE);
+    setPerfil(null);
+  }, []);
+
   const query = trpc.admin.usuarios.legado.resgates.listar.useQuery(
     {
       busca: buscaDebounced || undefined,
       status: status || undefined,
+      comSaldo,
       page,
       pageSize: PAGE_SIZE,
     },
@@ -92,15 +124,22 @@ function Lista() {
           setStatus(v);
           setPage(1);
         }}
+        comSaldo={comSaldo}
+        onComSaldo={(v) => {
+          setComSaldo(v);
+          setPage(1);
+        }}
         page={page}
         pageSize={PAGE_SIZE}
         onPage={setPage}
+        onVerDetalhes={abrir}
       />
+      {perfil !== null && <Detalhe key={perfil} legacyProfileId={perfil} onFechar={fechar} />}
     </>
   );
 }
 
-function Detalhe({ legacyProfileId }: { legacyProfileId: number }) {
+function Detalhe({ legacyProfileId, onFechar }: { legacyProfileId: number; onFechar: () => void }) {
   const utils = trpc.useUtils();
   const query = trpc.admin.usuarios.legado.resgates.detalhe.useQuery({ legacyProfileId });
   const [formKey, setFormKey] = useState(0);
@@ -111,52 +150,53 @@ function Detalhe({ legacyProfileId }: { legacyProfileId: number }) {
   const registrar = trpc.admin.usuarios.legado.resgates.registrar.useMutation({ onSuccess: refresh });
   const corrigir = trpc.admin.usuarios.legado.resgates.corrigir.useMutation({ onSuccess: refresh });
   const hoje = hojeSaoPaulo();
-
-  if (query.isLoading) return <p className="text-[13px] text-ink-soft">Carregando…</p>;
-  if (query.error || !query.data) {
-    return (
-      <p role="alert" className="text-[13px] text-red-800">
-        {query.error?.message ?? "Perfil não encontrado."}
-      </p>
-    );
-  }
   const d = query.data;
+
   return (
-    <>
-      <a href="/admin/migrados/resgates" className="text-[13px] underline hover:text-plum">
-        ← voltar para a lista
-      </a>
-      <ResgateLegadoDetalhe
-        d={d}
-        acoes={
-          <section className="space-y-3">
-            {d.podeRegistrar ? (
-              <RegistrarTransferencia
-                key={formKey}
-                saldoCents={d.saldoCents}
+    <ResgateLegadoModal
+      titulo={`Perfil 1.0 #${legacyProfileId}`}
+      onFechar={onFechar}
+      ocupado={registrar.isPending || corrigir.isPending}
+    >
+      {query.isLoading ? (
+        <p className="text-[13px] text-ink-soft">Carregando…</p>
+      ) : query.error || !d ? (
+        <p role="alert" className="text-[13px] text-red-800">
+          {query.error?.message ?? "Perfil não encontrado."}
+        </p>
+      ) : (
+        <ResgateLegadoDetalhe
+          d={d}
+          acoes={
+            <section className="space-y-3">
+              {d.podeRegistrar ? (
+                <RegistrarTransferencia
+                  key={formKey}
+                  saldoCents={d.saldoCents}
+                  hoje={hoje}
+                  pending={registrar.isPending}
+                  error={registrar.error?.message ?? null}
+                  onConfirmar={(dados) => registrar.mutate({ ...dados, legacyProfileId, versaoEsperada: d.versao })}
+                />
+              ) : (
+                <p className="text-[13px] text-ink-soft">
+                  {d.status === "em_revisao"
+                    ? "Registro bloqueado: o saldo está em revisão."
+                    : "Não há saldo a registrar."}
+                </p>
+              )}
+              <HistoricoRegistros
+                key={`h${formKey}`}
+                historico={d.historico}
                 hoje={hoje}
-                pending={registrar.isPending}
-                error={registrar.error?.message ?? null}
-                onConfirmar={(dados) => registrar.mutate({ ...dados, legacyProfileId, versaoEsperada: d.versao })}
+                pending={corrigir.isPending}
+                error={corrigir.error?.message ?? null}
+                onCorrigir={(dados) => corrigir.mutate({ ...dados, versaoEsperada: d.versao })}
               />
-            ) : (
-              <p className="text-[13px] text-ink-soft">
-                {d.status === "em_revisao"
-                  ? "Registro bloqueado: o saldo está em revisão."
-                  : "Não há saldo a registrar."}
-              </p>
-            )}
-            <HistoricoRegistros
-              key={`h${formKey}`}
-              historico={d.historico}
-              hoje={hoje}
-              pending={corrigir.isPending}
-              error={corrigir.error?.message ?? null}
-              onCorrigir={(dados) => corrigir.mutate({ ...dados, versaoEsperada: d.versao })}
-            />
-          </section>
-        }
-      />
-    </>
+            </section>
+          }
+        />
+      )}
+    </ResgateLegadoModal>
   );
 }
