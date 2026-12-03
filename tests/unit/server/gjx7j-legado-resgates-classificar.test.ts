@@ -87,7 +87,7 @@ describe('legacy net math (reproduced from resgatar-valores/utils.ts)', () => {
 });
 
 describe('classificarSnapshot', () => {
-  it('available, never requested: deducts one 367 fee per beneficiary', () => {
+  it('available, never requested: pays the FULL net balance, no 367 fee (operator decision 02/12)', () => {
     const r = classificarSnapshot({
       pagamentos: [
         pagamento({ familia: 'nova', id: 1, expectedLiquidPayment: 50 }),
@@ -103,20 +103,38 @@ describe('classificarSnapshot', () => {
     const b = r.beneficiarios.get(1);
     expect(b).toMatchObject({
       liquidoDisponivelCents: 8000,
-      taxaResgateCents: 367,
+      taxaResgateCents: 0,
       liquidoSolicitadoCents: 0,
-      saldoOriginalCents: 8000 - 367,
+      saldoOriginalCents: 8000,
       emRevisao: false,
     });
   });
 
-  it('available below the fee floors at zero instead of going negative', () => {
+  it('available below the legacy fee is still paid in full (no floor-to-zero)', () => {
     const r = classificarSnapshot({
       pagamentos: [pagamento({ familia: 'nova', id: 1, expectedLiquidPayment: 2 })],
       pedidos: [],
       vinculos: [],
     });
-    expect(r.beneficiarios.get(1)?.saldoOriginalCents).toBe(0);
+    expect(r.beneficiarios.get(1)).toMatchObject({ taxaResgateCents: 0, saldoOriginalCents: 200 });
+  });
+
+  it('requested + never-requested: only the request keeps its recorded fee', () => {
+    const r = classificarSnapshot({
+      pagamentos: [
+        pagamento({ familia: 'antiga', id: 7, expectedLiquidPayment: 50 }),
+        pagamento({ familia: 'nova', id: 9, expectedLiquidPayment: 30 }),
+      ],
+      pedidos: [pedido({ familia: 'antiga', id: 3, amount: 5000, status: 'confirmed' })],
+      vinculos: [v('antiga', 3, 7)],
+    });
+    expect(r.beneficiarios.get(1)).toMatchObject({
+      liquidoSolicitadoCents: 5000 - 367,
+      liquidoDisponivelCents: 3000,
+      taxaResgateCents: 0,
+      saldoOriginalCents: 5000 - 367 + 3000,
+      emRevisao: false,
+    });
   });
 
   it('confirmed request is payable as amount − fee; confirmed is NOT transferred', () => {
@@ -310,7 +328,7 @@ describe('classificarSnapshot', () => {
     });
     expect(r.beneficiarios.get(1)).toMatchObject({
       emRevisao: true,
-      saldoOriginalCents: 5000 - 367,
+      saldoOriginalCents: 5000,
     });
   });
 

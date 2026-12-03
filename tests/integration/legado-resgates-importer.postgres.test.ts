@@ -151,7 +151,7 @@ describe('importer: real MySQL → real Postgres', () => {
     const ben = await sql<{ saldo: string }>`
       SELECT saldo_original_cents::text AS saldo FROM legado_beneficiarios WHERE snapshot_id = ${r.snapshotId} AND legacy_profile_id = 101
     `.execute(rig.db);
-    expect(Number(ben.rows[0]?.saldo)).toBe(2700 + 4500 + 900 - 367);
+    expect(Number(ben.rows[0]?.saldo)).toBe(2700 + 4500 + 900);
     const saldos = await sql<{ n: number }>`SELECT count(*)::int AS n FROM legado_saldos`.execute(
       rig.db,
     );

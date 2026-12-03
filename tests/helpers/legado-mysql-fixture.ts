@@ -113,14 +113,14 @@ export const LEGADO_MYSQL_SEED = [
 
 /** Expected saldo (cents) per profile after import, derived by hand from the seed. */
 export const SALDO_ESPERADO: Record<number, { saldo: number; emRevisao: boolean }> = {
-  101: { saldo: 2700 + 4500 - 367, emRevisao: false },
+  101: { saldo: 2700 + 4500, emRevisao: false },
   102: { saldo: 7991 - 367, emRevisao: false },
   103: { saldo: 0, emRevisao: false },
   104: { saldo: 0, emRevisao: false },
   105: { saldo: 0, emRevisao: true },
   106: { saldo: 0, emRevisao: true },
   107: { saldo: 0, emRevisao: true },
-  108: { saldo: 1234 - 367, emRevisao: false },
+  108: { saldo: 1234, emRevisao: false },
   109: { saldo: 0, emRevisao: true },
   110: { saldo: 0, emRevisao: true },
 };

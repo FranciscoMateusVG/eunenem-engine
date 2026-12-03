@@ -7,8 +7,9 @@
  *   - líquido por pagamento = expectedLiquidPayment→centavos quando > 0,
  *     senão `taxCalculatorJustTransaction` (−10%; cartão −3% −taxa fixa);
  *   - pedido solicitado paga `amount − fee` (o legado grava fee = 367);
- *   - saldo nunca solicitado deduz UMA taxa de resgate por beneficiária
- *     (`DEDUZIR_TAXA_RESGATE_NAO_SOLICITADO`, decisão pendente de Francisco).
+ *   - saldo nunca solicitado é pago CHEIO, sem a taxa de 367
+ *     (`DEDUZIR_TAXA_RESGATE_NAO_SOLICITADO = false` — decisão do operador
+ *     02/12: saldo cheio). Pedidos já solicitados mantêm amount/fee gravados.
  *
  * Qualquer ambiguidade de dinheiro vira `em_revisao` com motivo; a parte
  * limpa do saldo continua visível (nunca vira zero silencioso).
@@ -106,10 +107,14 @@ export interface SnapshotClassificado {
 export const TAXA_RESGATE_LEGADO_CENTS = 367;
 
 /**
- * Saldo nunca solicitado: deduzir uma taxa de resgate por beneficiária, como o
- * legado faria ao solicitar. Decisão de Francisco pendente — flip de uma linha.
+ * Saldo nunca solicitado: deduzir (ou não) uma taxa de resgate por
+ * beneficiária, como o legado faria ao solicitar.
+ *
+ * Operator decision 02/12: saldo cheio — quem nunca solicitou recebe o líquido
+ * integral; a taxa de 367 NÃO é deduzida (`taxaResgateCents` fica 0). Pedidos
+ * já solicitados continuam pagando `amount − fee` como gravado no legado.
  */
-export const DEDUZIR_TAXA_RESGATE_NAO_SOLICITADO = true;
+export const DEDUZIR_TAXA_RESGATE_NAO_SOLICITADO: boolean = false;
 
 const PEDIDO_TRANSFERIDO = new Set(['transferred', 'transfered']);
 const PEDIDO_SOLICITADO = new Set(['confirmed', 'user_created', 'created']);

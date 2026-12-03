@@ -107,13 +107,14 @@ describe('Resgates 1.0 admin: list + detail', () => {
     const byId = Object.fromEntries(page.items.map((i) => [i.legacyProfileId, i]));
     expect(byId[201]).toMatchObject({
       status: 'disponivel_nao_solicitado',
-      saldoCents: 18000 - 367,
+      saldoCents: 18000,
       temContaBancaria: true,
     });
     expect(byId[202]).toMatchObject({ status: 'a_pagar', saldoCents: 9000 - 367 });
-    expect(byId[203]).toMatchObject({ status: 'em_revisao', saldoCents: 9000 - 367 });
+    expect(byId[203]).toMatchObject({ status: 'em_revisao', saldoCents: 9000 });
     expect(byId[204]).toMatchObject({
       status: 'disponivel_nao_solicitado',
+      saldoCents: 9000,
       temContaBancaria: false,
     });
     expect(byId[205]).toMatchObject({ status: 'quitado', saldoCents: 0 });
@@ -125,7 +126,7 @@ describe('Resgates 1.0 admin: list + detail', () => {
       quitado: 1,
       sem_saldo: 0,
     });
-    expect(page.totais.saldoCents).toBe(18000 - 367 + (9000 - 367) * 3);
+    expect(page.totais.saldoCents).toBe(18000 + (9000 - 367) + 9000 + 9000);
     expect(page.snapshot?.snapshotTomadoEm).toEqual(opts.snapshotTomadoEm);
     // The list never carries bank data.
     expect(JSON.stringify(page)).not.toMatch(/documento|Titular|0000000/);
@@ -196,7 +197,7 @@ describe('Registrar transferência realizada', () => {
     const after = await detalhe(201);
     expect(after).toMatchObject({
       registradoCents: 5000,
-      saldoCents: 18000 - 367 - 5000,
+      saldoCents: 18000 - 5000,
       versao: before.versao + 1,
     });
     expect(after.historico[0]).toMatchObject({
@@ -272,7 +273,7 @@ describe('Registrar transferência realizada', () => {
 
   it('blocks em revisão profiles (shown, not zeroed)', async () => {
     const d = await detalhe(203);
-    expect(d).toMatchObject({ status: 'em_revisao', podeRegistrar: false, saldoCents: 8633 });
+    expect(d).toMatchObject({ status: 'em_revisao', podeRegistrar: false, saldoCents: 9000 });
     expect(d.motivos).toContain('pedido_unknown');
     await expect(registrar(203, 100, d.versao)).rejects.toBeInstanceOf(ResgateLegadoInvalidoError);
   });
@@ -460,7 +461,7 @@ describe('review findings on #316', () => {
     await importar(um(413, { price: 200, expectedLiquidPayment: 180 }));
     const depois = await detalhe(413);
     expect(depois.versao).toBeGreaterThan(antes.versao);
-    expect(depois.saldoCents).toBe(18000 - 367);
+    expect(depois.saldoCents).toBe(18000);
     await expect(registrar(413, 1000, antes.versao)).rejects.toBeInstanceOf(
       ResgateLegadoConflitoError,
     );
@@ -638,7 +639,7 @@ describe('baixas booked on an older snapshot (reconciliation)', () => {
     expect(ok).toMatchObject({
       podeRegistrar: true,
       registradoCents: 5000,
-      saldoCents: 18000 - 367 - 5000,
+      saldoCents: 18000 - 5000,
     });
     expect(ok.motivos).toEqual([]);
   });

@@ -95,7 +95,7 @@ describe('admin.usuarios.legado.resgates — admin flow', () => {
     const r = caller().admin.usuarios.legado.resgates;
     const page = await r.listar({ busca: 'flora', page: 1, pageSize: 10 });
     expect(page.items).toEqual([
-      expect.objectContaining({ legacyProfileId: 301, saldoCents: 9000 - 367 }),
+      expect.objectContaining({ legacyProfileId: 301, saldoCents: 9000 }),
     ]);
 
     const d0 = await r.detalhe({ legacyProfileId: 301 });
