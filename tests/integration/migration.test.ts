@@ -484,13 +484,20 @@ describe('Migration round-trip', () => {
     //    this sequence must start at the LATEST migration and walk earlier.
     //    Adding a new migration on top REQUIRES prepending its down-step here.
 
-    // 084 legado_* read indexes (aperture-vi6zx): additive, down drops only them.
     const indice = async (nome: string) =>
       (
         await sql<{
           n: number;
         }>`SELECT count(*)::int AS n FROM pg_indexes WHERE indexname = ${nome}`.execute(db)
       ).rows[0]?.n === 1;
+
+    // 085 legado_beneficiarios CPF search index (aperture-i8x75): additive, down drops only it.
+    expect(await indice('legado_beneficiarios_cpf_idx')).toBe(true);
+    expect((await migrator.migrateDown()).error).toBeUndefined();
+    expect(await indice('legado_beneficiarios_cpf_idx')).toBe(false);
+    expect(await indice('legado_beneficiarios_com_saldo_idx')).toBe(true);
+
+    // 084 legado_* read indexes (aperture-vi6zx): additive, down drops only them.
     const indices084 = [
       'legado_beneficiarios_profile_idx',
       'legado_beneficiarios_com_saldo_idx',

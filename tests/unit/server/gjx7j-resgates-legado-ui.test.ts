@@ -256,7 +256,7 @@ describe('list', () => {
     onVerDetalhes: noop,
   });
   it('renders search, status filter with server counts, totals, snapshot date and detail links', () => {
-    expect(html).toContain('Buscar (nome ou nº do perfil)');
+    expect(html).toContain('Buscar (nome, nº do perfil ou CPF)');
     expect(html).toContain('Disponível, sem solicitação (1)');
     expect(html).toContain('Solicitado, a pagar (1)');
     expect(html).toMatch(/R\$\s126,33/);
@@ -272,7 +272,9 @@ describe('list', () => {
   });
   it('flags missing bank data without exposing any bank data', () => {
     expect(html).toContain('sem dados bancários');
-    expect(html).not.toMatch(/CPF|Titular|Agência/);
+    expect(html).not.toMatch(/Titular|Agência/);
+    // "CPF" only appears in the search label (aperture-i8x75), never as data.
+    expect(html.match(/CPF/g)).toHaveLength(1);
   });
 });
 
