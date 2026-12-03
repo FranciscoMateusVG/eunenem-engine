@@ -7,6 +7,7 @@ import { assinarDps, assinarPedidoEvento, carregarCertificado, type MaterialCert
 import type { NfseConfig } from './config.js';
 import { dhEmiSaoPaulo, type EnderecoTomador, montarDpsXml, montarIdDps, type TipoAmbiente } from './dps.js';
 import { montarPedidoCancelamento, type MotivoCancelamento, TIPO_EVENTO_CANCELAMENTO } from './evento.js';
+import { montarPacote } from './pacote.js';
 import { montarPlanoEmissao, type NotaFixada, type NotaPlanejada, type PlanoEmissao } from './plano-emissao.js';
 import { carregarPreviaMensal, montarDpsDaNota } from './previa-mensal.js';
 import { type ClienteSefin, type ErroSefin, extrairDadosNfse } from './sefin-cliente.js';
@@ -41,6 +42,14 @@ import { type ClienteSefin, type ErroSefin, extrairDadosNfse } from './sefin-cli
 const tracer = trace.getTracer('eunenem-server');
 
 export const VER_APLIC_EMISSAO = 'eunenem-1';
+
+/**
+ * dhEmi sai este tanto ANTES do relógio do servidor. Anexo I v1.01, E0008:
+ * dhEmi tem de ser <= dhProc da Sefin; com dhEmi = agora, qualquer
+ * adiantamento do nosso relógio recusava a DPS (novembro/2026, aperture-a070i).
+ * dCompet (último dia do mês fechado) continua <= dhEmi (E0015).
+ */
+export const MARGEM_DHEMI_MS = 60_000;
 
 /** `enviando` mais velho que isso é tratado como tentativa interrompida (incerta). */
 const ENVIANDO_EXPIRA_MS = 5 * 60_000;
@@ -167,6 +176,28 @@ export async function listarEmissoes(db: Database, input: { readonly ambiente: T
   return linhas.map(paraEmissao);
 }
 
+/**
+ * "Baixar todas" (aperture-a070i): ZIP com o XML de cada NFS-e emitida (e do
+ * cancelamento, quando houver) + status.csv de todas as notas da competência.
+ */
+export async function pacoteDaCompetencia(
+  db: Database,
+  input: { readonly ambiente: TipoAmbiente; readonly mes: string; readonly quando: Date },
+): Promise<{ readonly nome: string; readonly zip: Buffer }> {
+  return comSpan('nfse.pacoteDaCompetencia', { 'nfse.mes': input.mes }, async () => {
+    const linhas = await linhasDaCompetencia(db, input.ambiente, input.mes);
+    const zip = montarPacote({
+      quando: input.quando,
+      notas: linhas.map((l) => {
+        const e = paraEmissao(l);
+        return { ...e, nfseXml: l.nfse_xml, cancelamentoXml: l.cancelamento_evento_xml };
+      }),
+    });
+    trace.getActiveSpan()?.setAttribute('nfse.notas', linhas.length);
+    return { nome: `nfse-${input.mes}-${input.ambiente === '1' ? 'producao' : 'homologacao'}.zip`, zip };
+  });
+}
+
 export async function listarEmissaoPorId(db: Database, id: string): Promise<EmissaoNfse | undefined> {
   const l = await buscarLinha(db, id);
   return l ? paraEmissao(l) : undefined;
@@ -286,11 +317,17 @@ function notaDaLinha(l: NonNullable<Linha>): NotaFixada {
  * Reivindica a linha para UMA tentativa de envio. Devolve o número de
  * tentativas ANTERIORES, ou null se outra chamada está enviando agora.
  */
-async function reivindicar(db: Database, id: string, now: Date): Promise<number | null> {
+async function reivindicar(db: Database, id: string, now: Date, endereco: EnderecoTomador | null): Promise<number | null> {
   const expira = new Date(now.getTime() - ENVIANDO_EXPIRA_MS);
   const r = await db
     .updateTable('nfse_emissoes')
-    .set({ status: 'enviando', tentativas: sql`tentativas + 1`, atualizada_em: now })
+    .set({
+      status: 'enviando',
+      tentativas: sql`tentativas + 1`,
+      atualizada_em: now,
+      // Endereço confirmado gravado junto com a posse do envio (atômico).
+      tomador_endereco: endereco === null ? null : JSON.stringify(endereco),
+    })
     .where('id', '=', id)
     .where((eb) =>
       eb.or([
@@ -412,6 +449,11 @@ export async function emitirCompetencia(
       for (const id of criadas) autorizadas.add(id);
     }
 
+    // Endereço CONFIRMADO no plano (ex.: nota recusada por E0234 e cadastrada
+    // depois). Vai para a linha na mesma UPDATE que reivindica o envio — nunca
+    // antes —, então cada envio manda o endereço que o seu admin confirmou.
+    const enderecoConfirmado = new Map(plano.notas.map((n) => [n.tomadorCpf, n.endereco]));
+
     // Envia o que está GRAVADO (valores gravados), nunca um recálculo.
     const resultados: ResultadoNota[] = [];
     for (const linha of await linhasDaCompetencia(db, ambiente, input.mes)) {
@@ -420,7 +462,7 @@ export async function emitirCompetencia(
         continue;
       }
       if (!autorizadas.has(linha.id)) continue;
-      const status = await enviarNota(deps, { linha, material, cliente });
+      const status = await enviarNota(deps, { linha, material, cliente, endereco: enderecoConfirmado.get(linha.tomador_cpf) ?? null });
       resultados.push({ tomadorCpf: linha.tomador_cpf, resultado: status });
     }
     trace.getActiveSpan()?.setAttribute('nfse.notas', resultados.length);
@@ -451,12 +493,19 @@ function dpsOuFalha(
 /** Uma tentativa de envio de uma nota já reservada. Nunca lança por resposta do Sefin. */
 async function enviarNota(
   deps: DepsEmissao,
-  input: { readonly linha: NonNullable<Linha>; readonly material: MaterialCertificado; readonly cliente: ClienteSefin },
+  input: {
+    readonly linha: NonNullable<Linha>;
+    readonly material: MaterialCertificado;
+    readonly cliente: ClienteSefin;
+    /** Endereço confirmado no plano, exatamente (null = sem endereço). */
+    readonly endereco: EnderecoTomador | null;
+  },
 ): Promise<StatusEmissao | 'em_andamento'> {
   const { db, config } = deps;
   const { linha, material, cliente } = input;
-  const nota = notaDaLinha(linha);
-  const anteriores = await reivindicar(db, linha.id, deps.clock());
+  // O que é enviado é o que a reivindicação grava: valores fixados + endereço confirmado.
+  const nota = { ...notaDaLinha(linha), endereco: input.endereco };
+  const anteriores = await reivindicar(db, linha.id, deps.clock(), input.endereco);
   if (anteriores === null) return 'em_andamento';
 
   if (anteriores > 0) {
@@ -466,7 +515,8 @@ async function enviarNota(
   }
 
   // Ainda não existe no Sistema Nacional: monta com os valores FIXADOS.
-  const dps = dpsOuFalha(config, linha.competencia, nota, deps.clock(), { serie: linha.serie, nDPS: String(linha.n_dps) });
+  const dhEmi = new Date(deps.clock().getTime() - MARGEM_DHEMI_MS);
+  const dps = dpsOuFalha(config, linha.competencia, nota, dhEmi, { serie: linha.serie, nDPS: String(linha.n_dps) });
   const { xml, idDps } = montarDpsXml(dps);
   if (idDps !== linha.id_dps) throw new Error('nfse_id_dps_mudou');
   const assinado = assinarDps(xml, idDps, material);

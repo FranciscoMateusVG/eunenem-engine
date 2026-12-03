@@ -27,6 +27,7 @@ import {
   verificarAssinaturaDps,
   verificarAssinaturaPedidoEvento,
 } from '../helpers/xmldsig-verify.js';
+import { lerZip } from '../helpers/zip-leitura.js';
 
 /**
  * aperture-wp6j6 — emissão REAL da NFS-e mensal: router admin + Postgres real
@@ -92,6 +93,7 @@ beforeEach(async () => {
   fake.proximaEmissao = [];
   fake.reacaoEvento = 'registrar';
   fake.reacaoConsultaDps = 'normal';
+  fake.relogio = null;
 });
 
 afterAll(async () => {
@@ -107,6 +109,8 @@ const ENV_COMPLETO: NfseEnv = {
   NFSE_CERT_PASSWORD: '',
   // Leiaute de produção nos testes gerais; o RTC tem testes próprios.
   NFSE_LEIAUTE_DPS: 'producao-2026-02',
+  // Sem IBSCBS nos testes gerais; IBSCBS declarado (padrão) tem testes próprios.
+  NFSE_IBSCBS: 'omitir',
 };
 
 function env(extra: NfseEnv = {}): NfseEnv {
@@ -746,7 +750,13 @@ describe('leiaute RTC (produção restrita): endereço obrigatório', () => {
       endereco_uf = 'MG', endereco_codigo_municipio_ibge = '3106200' WHERE cpf_titular = ${CPF_A}`.execute(
       testDb.db,
     );
-    const rtc = caller({ env: env({ NFSE_LEIAUTE_DPS: 'rtc-2026-11', NFSE_CNBS: '109059000' }) });
+    const rtc = caller({
+      env: env({
+        NFSE_LEIAUTE_DPS: 'rtc-2026-11',
+        NFSE_IBSCBS: 'declarar',
+        NFSE_CNBS: '109059000',
+      }),
+    });
     const plano = await rtc.planoEmissao({ mes: MES });
     expect(plano.notas.map((n) => n.tomadorCpf)).toEqual([CPF_A]);
     expect(plano.puladas).toMatchObject([{ motivo: 'sem_endereco', valorCents: 500 }]);
@@ -811,6 +821,234 @@ describe('cadastros incompletos (aperture-xdylg)', () => {
     ]);
     const json = JSON.stringify(lista);
     for (const cpf of [CPF_A, CPF_B, '12345678900']) expect(json).not.toContain(cpf);
+  });
+});
+
+describe('rejeições de novembro/2026: E0008, E0234, E0322 (aperture-a070i)', () => {
+  const DECLARAR: NfseEnv = { NFSE_IBSCBS: 'declarar', NFSE_CNBS: '109059000' };
+  async function enderecoPara(cpf: string) {
+    await sql`UPDATE recebedores SET endereco_cep = '30130003', endereco_logradouro = 'Av. Afonso Pena',
+      endereco_numero = '1212', endereco_bairro = 'Centro', endereco_cidade = 'Belo Horizonte',
+      endereco_uf = 'MG', endereco_codigo_municipio_ibge = '3106200' WHERE cpf_titular = ${cpf}`.execute(
+      testDb.db,
+    );
+  }
+
+  it('E0008: relógio do servidor até 60 s adiantado em relação à Sefin não recusa a DPS', async () => {
+    await seedDoisTomadores();
+    // A Sefin processa 30 s "antes" do nosso relógio (NOW).
+    fake.relogio = () => new Date(NOW.getTime() - 30_000);
+    const r = await emitir();
+    expect(r.resultados.map((x) => x.resultado)).toEqual(['autorizada', 'autorizada']);
+    // NOW = 15:00:00Z = 12:00:00 em SP; dhEmi sai 60 s antes.
+    for (const p of posts()) expect(p.xml).toContain('<dhEmi>2033-04-10T11:59:00-03:00</dhEmi>');
+  });
+
+  it('IBSCBS declarado (padrão) sem NFSE_CNBS, no leiaute de PRODUÇÃO: bloqueia antes de enviar (E0322)', async () => {
+    await seedDoisTomadores();
+    await enderecoPara(CPF_A);
+    await enderecoPara(CPF_B);
+    const prod = caller({
+      env: env({ NFSE_IBSCBS: '', NFSE_AMBIENTE: '1', NFSE_EMISSAO_PRODUCAO: 'liberada' }),
+    });
+    expect((await prod.planoEmissao({ mes: MES })).bloqueios).toContain('cnbs_obrigatorio');
+    expect((await erroDe(emitir(prod))).message).toContain('cnbs_obrigatorio');
+    expect(fake.requisicoes).toHaveLength(0);
+  });
+
+  it('IBSCBS declarado no leiaute de produção: sem endereço é PULADA (E0234); com endereço e NBS é autorizada', async () => {
+    await seedDoisTomadores();
+    await enderecoPara(CPF_A);
+    const c = caller({ env: env(DECLARAR) });
+    const plano = await c.planoEmissao({ mes: MES });
+    expect(plano.notas.map((n) => n.tomadorCpf)).toEqual([CPF_A]);
+    expect(plano.puladas).toMatchObject([{ motivo: 'sem_endereco', valorCents: 500 }]);
+    expect((await emitir(c)).resultados).toEqual([{ tomadorCpf: CPF_A, resultado: 'autorizada' }]);
+    const [enviada] = posts();
+    expect(enviada?.xml).toContain('<cNBS>109059000</cNBS>');
+    expect(enviada?.xml).toContain('<cIndOp>100301</cIndOp>');
+    expect(enviada?.xml).toContain('<end><endNac><cMun>3106200</cMun><CEP>30130003</CEP></endNac>');
+    expect(validateDpsDoLeiaute(enviada?.xml ?? '').errors).toEqual([]);
+  });
+
+  it('retry das recusadas: número/Id reaproveitados (E0014 só vale para DPS que gerou NFS-e); endereço preenchido depois vai na DPS', async () => {
+    await seedDoisTomadores();
+    // Como em novembro: tudo gravado e recusado por falta de endereço.
+    const E0234 = { rejeitar: { codigo: 'E0234', descricao: 'endereço do tomador obrigatório' } };
+    fake.proximaEmissao = [E0234, E0234];
+    await emitir();
+    const recusadas = await caller().emissoes({ mes: MES });
+    expect(recusadas.map((e) => [e.tomadorCpf, e.nDps, e.status])).toEqual([
+      [CPF_B, '1', 'rejeitada'],
+      [CPF_A, '2', 'rejeitada'],
+    ]);
+
+    const c = caller({ env: env(DECLARAR) });
+    // Ninguém tem endereço: nada é enviado, mas o mês NÃO fica travado por divergência.
+    const semEndereco = await c.planoEmissao({ mes: MES });
+    expect(semEndereco.bloqueios).toEqual([]);
+    expect(semEndereco.divergencias).toEqual([]);
+    expect(semEndereco.notas).toEqual([]);
+    expect(semEndereco.puladas.map((p) => p.motivo)).toEqual(['sem_endereco', 'sem_endereco']);
+
+    await enderecoPara(CPF_A);
+    const plano = await c.planoEmissao({ mes: MES });
+    expect(plano.notas.map((n) => [n.tomadorCpf, n.valorCents])).toEqual([[CPF_A, 1234]]);
+    const antes = posts().length;
+    expect((await emitir(c)).resultados).toEqual([{ tomadorCpf: CPF_A, resultado: 'autorizada' }]);
+    const novos = posts().slice(antes);
+    expect(novos).toHaveLength(1);
+    const a = recusadas.find((e) => e.tomadorCpf === CPF_A);
+    expect(novos[0]?.xml).toContain(`Id="${a?.idDps}"`);
+    expect(novos[0]?.xml).toContain('<end><endNac><cMun>3106200</cMun>');
+    const depois = await caller().emissoes({ mes: MES });
+    expect(depois.map((e) => [e.tomadorCpf, e.nDps, e.idDps, e.status])).toEqual([
+      [CPF_B, '1', recusadas[0]?.idDps, 'rejeitada'],
+      [CPF_A, '2', a?.idDps, 'autorizada'],
+    ]);
+  });
+
+  async function recusarTudoPorE0234() {
+    await seedDoisTomadores();
+    const E0234 = { rejeitar: { codigo: 'E0234', descricao: 'endereço do tomador obrigatório' } };
+    fake.proximaEmissao = [E0234, E0234];
+    await emitir();
+  }
+
+  it('corrida: o endereço CONFIRMADO vai na DPS e fica gravado, mesmo se outro clique reescrever a linha antes do envio', async () => {
+    await recusarTudoPorE0234();
+    await enderecoPara(CPF_A);
+    const plano = await caller({ env: env(DECLARAR) }).planoEmissao({ mes: MES });
+    expect(plano.notas.map((n) => n.tomadorCpf)).toEqual([CPF_A]);
+    // Entre a conferência do plano e o envio (3ª leitura de nfse_emissoes),
+    // outro clique grava um endereço diferente na mesma linha.
+    const outroClique = async () => {
+      await sql`UPDATE nfse_emissoes SET tomador_endereco = ${JSON.stringify({
+        cMun: '3550308',
+        cep: '01001000',
+        logradouro: 'Praça da Sé',
+        numero: '1',
+        bairro: 'Sé',
+      })}::jsonb WHERE tomador_cpf = ${CPF_A}`.execute(testDb.db);
+    };
+    const auth = adminAuthOverrides();
+    const c = appRouter.createCaller({
+      deps: {
+        ...auth.depsOverrides,
+        db: comGanchoNaLeitura(testDb.db, 'nfse_emissoes', 3, outroClique),
+        clock: () => NOW,
+        logPiiHashSalt: 'nfse-emissao-integration-salt',
+        nfse: parseNfseConfig(env(DECLARAR)),
+        nfseClienteSefin: fabricaFake,
+      } as unknown as ServerDeps,
+      headers: auth.headers,
+      resHeaders: new Headers(),
+    } as TrpcContext).admin.notaFiscal;
+    const antes = posts().length;
+    expect(
+      (await c.emitir({ mes: MES, confirmacao: { impressao: plano.impressao } })).resultados,
+    ).toEqual([{ tomadorCpf: CPF_A, resultado: 'autorizada' }]);
+    const enviada = posts()[antes]?.xml ?? '';
+    expect(enviada).toContain('<CEP>30130003</CEP>');
+    expect(enviada).not.toContain('01001000');
+    const gravado = await sql<{
+      e: { cep: string };
+    }>`SELECT tomador_endereco AS e FROM nfse_emissoes WHERE tomador_cpf = ${CPF_A}`.execute(
+      testDb.db,
+    );
+    expect(gravado.rows[0]?.e.cep).toBe('30130003');
+  });
+
+  it('corrida com NFSE_IBSCBS=omitir: "sem endereço" confirmado é enviado e gravado como está', async () => {
+    await recusarTudoPorE0234();
+    const omitir = env({ NFSE_IBSCBS: 'omitir' });
+    const plano = await caller({ env: omitir }).planoEmissao({ mes: MES });
+    expect(plano.notas.map((n) => [n.tomadorCpf, n.endereco])).toEqual([
+      [CPF_B, null],
+      [CPF_A, null],
+    ]);
+    // Outro clique grava um endereço (não confirmado aqui) antes do envio.
+    const outroClique = async () => {
+      await sql`UPDATE nfse_emissoes SET tomador_endereco = ${JSON.stringify({
+        cMun: '3550308',
+        cep: '01001000',
+        logradouro: 'Praça da Sé',
+        numero: '1',
+        bairro: 'Sé',
+      })}::jsonb`.execute(testDb.db);
+    };
+    const auth = adminAuthOverrides();
+    const c = appRouter.createCaller({
+      deps: {
+        ...auth.depsOverrides,
+        db: comGanchoNaLeitura(testDb.db, 'nfse_emissoes', 3, outroClique),
+        clock: () => NOW,
+        logPiiHashSalt: 'nfse-emissao-integration-salt',
+        nfse: parseNfseConfig(omitir),
+        nfseClienteSefin: fabricaFake,
+      } as unknown as ServerDeps,
+      headers: auth.headers,
+      resHeaders: new Headers(),
+    } as TrpcContext).admin.notaFiscal;
+    const antes = posts().length;
+    await c.emitir({ mes: MES, confirmacao: { impressao: plano.impressao } });
+    const novos = posts().slice(antes);
+    expect(novos).toHaveLength(2);
+    for (const p of novos) expect(p.xml).not.toContain('<end>');
+    const gravados = await sql<{
+      e: unknown;
+    }>`SELECT tomador_endereco AS e FROM nfse_emissoes`.execute(testDb.db);
+    expect(gravados.rows.map((r) => r.e)).toEqual([null, null]);
+  });
+
+  it('tentativa interrompida (enviando expirada) sem endereço: o retry manda o endereço confirmado', async () => {
+    await recusarTudoPorE0234();
+    // Caiu no meio do envio há 10 min, ainda sem endereço gravado.
+    await sql`UPDATE nfse_emissoes SET status = 'enviando', atualizada_em = ${new Date(NOW.getTime() - 600_000)}
+      WHERE tomador_cpf = ${CPF_A}`.execute(testDb.db);
+    await enderecoPara(CPF_A);
+    const c = caller({ env: env(DECLARAR) });
+    const antes = posts().length;
+    expect((await emitir(c)).resultados).toEqual([{ tomadorCpf: CPF_A, resultado: 'autorizada' }]);
+    const novos = posts().slice(antes);
+    expect(novos).toHaveLength(1);
+    expect(novos[0]?.xml).toContain('<end><endNac><cMun>3106200</cMun><CEP>30130003</CEP>');
+  });
+});
+
+describe('baixar todas: ZIP com as NFS-e e status.csv (aperture-a070i)', () => {
+  it('ZIP traz o XML de cada NFS-e autorizada e um CSV com o status de todas', async () => {
+    await seedDoisTomadores();
+    fake.proximaEmissao = [
+      { rejeitar: { codigo: 'E0234', descricao: 'endereço; obrigatório' } },
+      'autorizar',
+    ];
+    await emitir();
+    const lista = await caller().emissoes({ mes: MES });
+    const a = lista.find((e) => e.tomadorCpf === CPF_A);
+    if (!a?.numeroNfse) throw new Error('A não autorizada');
+
+    const pacote = await caller().pacote({ mes: MES });
+    expect(pacote.nome).toBe('nfse-2033-03-homologacao.zip');
+    const arquivos = lerZip(Buffer.from(pacote.zipBase64, 'base64'));
+    const nomeXml = `nfse/NFSe-${a.numeroNfse}-DPS-00001-2.xml`;
+    expect([...arquivos.keys()].sort()).toEqual([nomeXml, 'status.csv']);
+    const { xml: nfse } = await caller().xml({ id: a.id, tipo: 'nfse' });
+    expect(arquivos.get(nomeXml)?.toString('utf8')).toBe(nfse);
+
+    const csv = arquivos.get('status.csv')?.toString('utf8') ?? '';
+    expect(csv.startsWith('﻿')).toBe(true);
+    expect(csv.slice(1).split('\r\n')).toEqual([
+      'tomador;cpf;valor;dps;status;numero_nfse;chave_acesso;erro',
+      `Bruno Titular;"=""${CPF_B}""";5,00;"=""00001/1""";rejeitada;;;"E0234 endereço; obrigatório"`,
+      `Ana Titular;"=""${CPF_A}""";12,34;"=""00001/2""";autorizada;"=""${a.numeroNfse}""";"=""${a.chaveAcesso}""";`,
+      '',
+    ]);
+  });
+
+  it('mês sem emissão: ZIP só com o CSV de cabeçalho', async () => {
+    const arquivos = lerZip(Buffer.from((await caller().pacote({ mes: MES })).zipBase64, 'base64'));
+    expect([...arquivos.keys()]).toEqual(['status.csv']);
   });
 });
 

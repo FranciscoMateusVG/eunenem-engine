@@ -12,6 +12,10 @@ import { formatInstante, ROTULOS } from "../receita/types";
  *
  * PRÉVIA: nada aqui envia, emite ou cancela nota. Não existe botão de emitir.
  * Campos que ninguém confirmou aparecem marcados "a confirmar".
+ *
+ * A tela mostra um RESUMO (quantas notas, total, quantas bloqueadas por
+ * endereço/NBS, pendências); conciliação, meios de pagamento e os blocos por
+ * tomador ficam atrás de um único "Ver detalhes" (aperture-a070i).
  */
 
 export type NotaFiscalPrevia = inferRouterOutputs<AppRouter>["admin"]["notaFiscal"]["previaMensal"];
@@ -74,21 +78,68 @@ export function NotaFiscalPainel({ data }: { data: NotaFiscalPrevia }) {
       ) : null}
 
       <ValorDoMes data={data} />
+      <ResumoPrevia data={data} />
       <InconsistenciasAviso inconsistencias={data.inconsistencias} />
-      <ReceitaPorMeioProvedor rows={data.porMeioProvedor} soma={somaMeios} />
       <ProblemasDeConfiguracao problemas={data.configuracao.problemas} />
-      <p className="text-sm">Base fiscal: comissão cobrada do recebedor, menos cancelamentos. Não inclui o adicional do cartão cobrado do pagador.</p>
-      <p className="text-sm">Recebedor mais recente da campanha — consultado em {formatInstante(data.titularConsultadoEm)}. Não representa um histórico de titulares.</p>
-      <Conciliacao data={data} />
-      {data.pendencias.length > 0 && <section aria-label="Pendências de tomador"><h2>Pendências para revisão manual</h2><ul>{data.pendencias.map(p => <li key={p.campanhaId}>Campanha {p.campanhaId}: {MOTIVOS_PENDENCIA[p.motivo] ?? 'Pendência para revisão manual'} — {formatBRL(p.resultadoCents)}. Nenhuma DPS gerada.</li>)}</ul></section>}
-      {data.notas.map(n => <section key={n.cpf} className="rounded border p-4">
-        <h2>Tomador: {n.nome} · CPF {n.cpf}</h2>
-        {n.houveTroca && <p>Recebedor mais recente da campanha (houve troca)</p>}
-        <p>Líquido do recebedor: {formatBRL(n.resultadoCents)}</p>
-        <SecaoDps dps={n.dps} mes={data.mes} />
-      </section>)}
-      {data.notas.length === 0 && data.pendencias.length === 0 && <p>Sem DPS: não há tomadores com taxas no mês.</p>}
+      <details className="space-y-6 rounded-md border border-line p-4" data-testid="nf-detalhes">
+        <summary className="cursor-pointer text-[14px] font-semibold text-ink">
+          Ver detalhes ({data.notas.length} tomadores)
+        </summary>
+        <div className="mt-4 space-y-6">
+          <ReceitaPorMeioProvedor rows={data.porMeioProvedor} soma={somaMeios} />
+          <p className="text-sm">Base fiscal: comissão cobrada do recebedor, menos cancelamentos. Não inclui o adicional do cartão cobrado do pagador.</p>
+          <p className="text-sm">Recebedor mais recente da campanha — consultado em {formatInstante(data.titularConsultadoEm)}. Não representa um histórico de titulares.</p>
+          <Conciliacao data={data} />
+          {data.pendencias.length > 0 && <section aria-label="Pendências de tomador"><h2>Pendências para revisão manual</h2><ul>{data.pendencias.map(p => <li key={p.campanhaId}>Campanha {p.campanhaId}: {MOTIVOS_PENDENCIA[p.motivo] ?? 'Pendência para revisão manual'} — {formatBRL(p.resultadoCents)}. Nenhuma DPS gerada.</li>)}</ul></section>}
+          {data.notas.map(n => <section key={n.cpf} className="rounded border p-4">
+            <h2>Tomador: {n.nome} · CPF {n.cpf}</h2>
+            {n.houveTroca && <p>Recebedor mais recente da campanha (houve troca)</p>}
+            <p>Líquido do recebedor: {formatBRL(n.resultadoCents)}</p>
+            <SecaoDps dps={n.dps} mes={data.mes} />
+          </section>)}
+          {data.notas.length === 0 && data.pendencias.length === 0 && <p>Sem DPS: não há tomadores com taxas no mês.</p>}
+        </div>
+      </details>
     </div>
+  );
+}
+
+/** Resumo da prévia: o que sairia na emissão e o que ficaria de fora. */
+function ResumoPrevia({ data }: { data: NotaFiscalPrevia }) {
+  const geradas = data.notas.filter((n) => n.dps.status === "gerada");
+  const total = geradas.reduce((s, n) => s + n.resultadoCents, 0);
+  const { ibscbsDeclarado, cnbsDefinido } = data.exigencias;
+  const semEndereco = ibscbsDeclarado ? geradas.filter((n) => !n.temEndereco).length : 0;
+  const semNbs = ibscbsDeclarado && !cnbsDefinido;
+  const prontas = semNbs ? 0 : geradas.length - semEndereco;
+  const pendencias = data.pendencias.length + data.notas.filter((n) => n.dps.status === "config_incompleta").length;
+  const item = "rounded border border-line bg-paper px-3 py-2";
+  return (
+    <section aria-label="Resumo das notas" className="space-y-2">
+      <ul className="flex flex-wrap gap-2 text-[13px] text-ink">
+        <li data-resumo="notas" className={item}>
+          <span className="font-mono font-semibold">{geradas.length}</span> nota(s) — {formatBRL(total)}
+        </li>
+        <li data-resumo="prontas" className={item}>
+          <span className="font-mono font-semibold">{prontas}</span> pronta(s) para a emissão
+        </li>
+        {semEndereco > 0 ? (
+          <li data-resumo="sem_endereco" className={`${item} text-amber-900`}>
+            <span className="font-mono font-semibold">{semEndereco}</span> sem endereço do tomador (ficam de fora — E0234)
+          </li>
+        ) : null}
+        {semNbs ? (
+          <li data-resumo="sem_nbs" className={`${item} text-red-800`}>
+            Todas bloqueadas: falta o código NBS (NFSE_CNBS) com IBS/CBS declarado — E0322
+          </li>
+        ) : null}
+        {pendencias > 0 ? (
+          <li data-resumo="pendencias" className={`${item} text-amber-900`}>
+            <span className="font-mono font-semibold">{pendencias}</span> pendência(s) de cadastro
+          </li>
+        ) : null}
+      </ul>
+    </section>
   );
 }
 

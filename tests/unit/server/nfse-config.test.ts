@@ -287,3 +287,26 @@ describe('descricaoDoServico', () => {
     expect(/^[ -ÿ]+$/.test(texto)).toBe(true);
   });
 });
+
+describe('NFSE_IBSCBS (aperture-a070i): declarar ou omitir o grupo IBSCBS', () => {
+  it('padrão: declarar (classificação fixa do contador), origem default', () => {
+    expect(parseNfseConfig({}).ibscbs).toEqual({ valor: 'declarar', origem: 'default' });
+  });
+
+  it('omitir/declarar vindos do env', () => {
+    expect(parseNfseConfig({ NFSE_IBSCBS: 'omitir' }).ibscbs).toEqual({
+      valor: 'omitir',
+      origem: 'env',
+    });
+    expect(parseNfseConfig({ NFSE_IBSCBS: 'declarar' }).ibscbs).toEqual({
+      valor: 'declarar',
+      origem: 'env',
+    });
+  });
+
+  it('valor inválido vira problema e cai no padrão', () => {
+    const cfg = parseNfseConfig({ NFSE_IBSCBS: 'talvez' });
+    expect(cfg.ibscbs).toEqual({ valor: 'declarar', origem: 'default' });
+    expect(cfg.problemas).toContainEqual({ variavel: 'NFSE_IBSCBS', motivo: 'invalido' });
+  });
+});

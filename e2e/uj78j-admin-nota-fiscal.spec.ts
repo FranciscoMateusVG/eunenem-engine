@@ -179,7 +179,7 @@ test('uj78j: prévia da NFS-e mensal no admin', async ({ browser, baseURL }, tes
         await aba.click();
         await expect(page).toHaveURL(/\/admin\/pagamentos\/nota-fiscal/);
         await expect(page.getByRole('heading', { name: 'NFS-e mensal', level: 1 })).toBeVisible();
-        await expect(page.getByRole('note')).toContainText('Nenhuma nota é emitida');
+        await expect(page.getByRole('note')).toContainText('A prévia abaixo não envia nada');
         await expect(page.getByLabel('Mês de competência')).toHaveValue(m1);
 
         // ── (2) Valor = Resultado de taxas de m1, com bordas de SP ─────────
@@ -189,6 +189,8 @@ test('uj78j: prévia da NFS-e mensal no admin', async ({ browser, baseURL }, tes
         ).toBeVisible();
 
         // ── (3) DPS assinada; o XML exibido valida e a assinatura confere ──
+        // Os blocos por tomador ficam atrás de "Ver detalhes" (aperture-a070i).
+        await page.getByTestId('nf-detalhes').locator('summary').click();
         await expect(page.getByTestId('nf-assinatura')).toContainText('assinada');
         await expect(page.getByTestId('nf-assinatura')).toContainText(CNPJ);
         await expect(page.getByRole('heading', { name: 'XML da DPS (assinado)' })).toBeVisible();
@@ -233,6 +235,7 @@ test('uj78j: prévia da NFS-e mensal no admin', async ({ browser, baseURL }, tes
         await page.getByRole('button', { name: 'Ver prévia' }).click();
         await expect(page).toHaveURL(new RegExp(`\\?mes=${m3}$`));
         await expect(page.getByTestId('nf-valor')).toHaveText(brl(-5_000));
+        await page.getByTestId('nf-detalhes').locator('summary').click();
         await expect(
           page.getByText('Sem DPS: o resultado de taxas do mês não é positivo'),
         ).toBeVisible();

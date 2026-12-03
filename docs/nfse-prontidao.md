@@ -60,3 +60,15 @@ confirmação (ambiente, série, tomadores, total, campos fiscais, caixa
   + `https://adn.producaorestrita.nfse.gov.br`; produção
   `https://sefin.nfse.gov.br/SefinNacional` + `https://adn.nfse.gov.br`.
   Corpo JSON com XML gzip+base64 (`dpsXmlGZipB64`, `pedidoRegistroEventoXmlGZipB64`).
+
+## Recusas de novembro/2026 (aperture-a070i)
+
+107 de 107 DPS recusadas. Causas (Anexo I v1.01-20260209, gov.br):
+
+- **E0322**: a DPS levava o grupo IBSCBS sem `cNBS`. A trava só valia no leiaute RTC. Agora vale sempre que o grupo é declarado: sem `NFSE_CNBS` a emissão é bloqueada (`cnbs_obrigatorio`).
+- **E0234**: `cIndOp=100301` exige o endereço do tomador. Agora, com IBSCBS declarado, o tomador sem endereço é pulado (`sem_endereco`) em qualquer leiaute.
+- **E0008**: a regra é `dhEmi <= dhProc` e o dhEmi era o instante do envio. Agora ele sai 60 s antes (`MARGEM_DHEMI_MS`). É uma mitigação limitada para relógio adiantado: ninguém mediu a diferença real entre o relógio do servidor e o da Sefin. Se o relógio estiver mais de 60 s adiantado, a E0008 volta; nesse caso, conferir o NTP do servidor.
+- **Numeração**: E0014 só recusa série/número que já geraram NFS-e. Por isso o retry de uma recusada reaproveita o mesmo nDPS/Id. Nota gravada e recusada usa no retry o endereço ATUAL do cadastro; CPF, valor e campanhas continuam os gravados.
+- **`NFSE_IBSCBS`**: `declarar` (padrão) ou `omitir`. Omitir o grupo é opcional no XSD e dispensa NBS e endereço.
+- **Decisão do contador (02/12/2026): opção A.** Declarar IBS/CBS com cTribNac `100202`, NBS 1.0905.11.00, CST `000`, cClassTrib `000001` e cIndOp `100301`. No **deploy**, a produção precisa de `NFSE_IBSCBS=declarar` e `NFSE_CNBS=109051100`; TSCodNBS são 9 dígitos sem pontos. O código não fixa nenhum desses valores nem muda padrões: sem `NFSE_CNBS` no ambiente, a emissão fica bloqueada (`cnbs_obrigatorio`). Os demais valores já são os do código. Tomadores sem endereço ficam de fora até o cadastro.
+- **"Baixar todas"**: gera um ZIP com o XML de cada NFS-e (e do cancelamento) e um `status.csv` (`;`, UTF-8 com BOM). CPF, DPS, número e chave vão como texto literal `="…"`, para o Excel não tirar o zero à esquerda nem arredondar a chave.
