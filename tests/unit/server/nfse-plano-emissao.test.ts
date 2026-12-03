@@ -18,6 +18,8 @@ const CONFIG_ENV = {
   NFSE_CERT_BASE64: 'AAAA',
   // Leiaute de produção nos testes gerais; o RTC tem bloco próprio abaixo.
   NFSE_LEIAUTE_DPS: 'producao-2026-02',
+  // Sem IBSCBS nos testes gerais: endereço/NBS têm bloco próprio abaixo.
+  NFSE_IBSCBS: 'omitir',
 };
 const CONFIG = parseNfseConfig(CONFIG_ENV);
 
@@ -289,13 +291,15 @@ describe('série reservada × configurada', () => {
   });
 });
 
-describe('leiaute RTC: endereço do tomador obrigatório (E0239 na produção restrita)', () => {
-  const RTC = parseNfseConfig({ ...CONFIG_ENV, NFSE_LEIAUTE_DPS: 'rtc-2026-11' });
-  const RTC_NBS = parseNfseConfig({
-    ...CONFIG_ENV,
-    NFSE_LEIAUTE_DPS: 'rtc-2026-11',
-    NFSE_CNBS: '109059000',
-  });
+describe('IBSCBS declarado (padrão): endereço e NBS obrigatórios em QUALQUER leiaute (aperture-a070i)', () => {
+  // Anexo I v1.01: E0234 (cIndOp 100301 exige toma/end) e E0322 (IBSCBS exige cNBS).
+  const declarar = (leiaute: string, extra: Record<string, string> = {}) =>
+    parseNfseConfig({
+      ...CONFIG_ENV,
+      NFSE_LEIAUTE_DPS: leiaute,
+      NFSE_IBSCBS: 'declarar',
+      ...extra,
+    });
   const endereco = {
     cMun: '3106200',
     cep: '30130003',
@@ -303,42 +307,90 @@ describe('leiaute RTC: endereço do tomador obrigatório (E0239 na produção re
     numero: '1212',
     bairro: 'Centro',
   };
+  const comEndereco = () => {
+    const p = previa();
+    (p.notas[0] as { endereco: unknown }).endereco = endereco;
+    return p;
+  };
 
-  it('sem endereço: nota PULADA com motivo sem_endereco (não vai para a Receita)', () => {
-    const p = montarPlanoEmissao({ previa: previa(), config: RTC_NBS });
-    expect(p.notas).toEqual([]);
-    expect(p.puladas).toEqual([{ referencia: 'c1', motivo: 'sem_endereco', valorCents: 100 }]);
-    expect(p.bloqueios).toEqual(['sem_notas']);
+  describe.each(['producao-2026-02', 'rtc-2026-11'])('leiaute %s', (leiaute) => {
+    it('sem endereço: nota PULADA com motivo sem_endereco (não vai para a Receita)', () => {
+      const p = montarPlanoEmissao({
+        previa: previa(),
+        config: declarar(leiaute, { NFSE_CNBS: '109059000' }),
+      });
+      expect(p.notas).toEqual([]);
+      expect(p.puladas).toEqual([{ referencia: 'c1', motivo: 'sem_endereco', valorCents: 100 }]);
+      expect(p.bloqueios).toEqual(['sem_notas']);
+    });
+
+    it('com endereço e NBS: emite normalmente', () => {
+      const p = montarPlanoEmissao({
+        previa: comEndereco(),
+        config: declarar(leiaute, { NFSE_CNBS: '109059000' }),
+      });
+      expect(p.notas.map((n) => n.tomadorCpf)).toEqual(['52998224725']);
+      expect(p.puladas).toEqual([]);
+      expect(p.bloqueios).toEqual([]);
+    });
+
+    it('sem NFSE_CNBS bloqueia (E0322) antes de enviar', () => {
+      expect(
+        montarPlanoEmissao({ previa: comEndereco(), config: declarar(leiaute) }).bloqueios,
+      ).toContain('cnbs_obrigatorio');
+    });
   });
 
-  it('com endereço: emite normalmente', () => {
-    const comEndereco = previa();
-    (comEndereco.notas[0] as { endereco: unknown }).endereco = endereco;
-    const p = montarPlanoEmissao({ previa: comEndereco, config: RTC_NBS });
-    expect(p.notas.map((n) => n.tomadorCpf)).toEqual(['52998224725']);
-    expect(p.puladas).toEqual([]);
+  it('NFSE_IBSCBS=omitir: sem endereço e sem NBS a nota sai (só CPF e nome)', () => {
+    const p = montarPlanoEmissao({ previa: previa(), config: CONFIG });
+    expect(p.notas).toHaveLength(1);
     expect(p.bloqueios).toEqual([]);
   });
 
-  it('sem NFSE_CNBS o leiaute RTC bloqueia (E0322: NBS obrigatória com IBS/CBS)', () => {
-    const comEndereco = previa();
-    (comEndereco.notas[0] as { endereco: unknown }).endereco = endereco;
-    expect(montarPlanoEmissao({ previa: comEndereco, config: RTC }).bloqueios).toContain(
-      'cnbs_obrigatorio',
-    );
-    const comNbs = parseNfseConfig({
-      ...CONFIG_ENV,
-      NFSE_LEIAUTE_DPS: 'rtc-2026-11',
-      NFSE_CNBS: '109059000',
-    });
-    expect(montarPlanoEmissao({ previa: comEndereco, config: comNbs }).bloqueios).toEqual([]);
-    expect(montarPlanoEmissao({ previa: previa(), config: CONFIG }).bloqueios).not.toContain(
-      'cnbs_obrigatorio',
-    );
-  });
+  describe('nota GRAVADA e rejeitada por falta de endereço (retry)', () => {
+    const rejeitada = {
+      id: 'e1',
+      tomadorCpf: '52998224725',
+      tomadorNome: 'Ana',
+      valorCents: 100,
+      campanhas: ['c1'],
+      endereco: null,
+      serie: '00001',
+      status: 'rejeitada' as const,
+    };
+    const cfg = () => declarar('producao-2026-02', { NFSE_CNBS: '109059000' });
 
-  it('leiaute de produção: sem endereço continua emitindo (só CPF e nome)', () => {
-    expect(montarPlanoEmissao({ previa: previa(), config: CONFIG }).notas).toHaveLength(1);
+    it('continua sem endereço: fica PULADA, sem divergência (não trava o mês)', () => {
+      const p = montarPlanoEmissao({ previa: previa(), config: cfg(), fixadas: [rejeitada] });
+      expect(p.divergencias).toEqual([]);
+      expect(p.bloqueios).not.toContain('competencia_divergente');
+      expect(p.notas).toEqual([]);
+      expect(p.puladas).toEqual([{ referencia: 'c1', motivo: 'sem_endereco', valorCents: 100 }]);
+    });
+
+    it('endereço cadastrado depois: a nota gravada vai com o endereço ATUAL (CPF, valor e campanhas gravados)', () => {
+      const p = montarPlanoEmissao({ previa: comEndereco(), config: cfg(), fixadas: [rejeitada] });
+      expect(p.bloqueios).toEqual([]);
+      expect(p.notas).toEqual([
+        {
+          tomadorCpf: '52998224725',
+          tomadorNome: 'Ana',
+          valorCents: 100,
+          campanhas: ['c1'],
+          endereco,
+        },
+      ]);
+    });
+
+    it('o endereço entra na impressão que o admin confirma', () => {
+      const sem = montarPlanoEmissao({ previa: previa(), config: CONFIG, fixadas: [rejeitada] });
+      const com = montarPlanoEmissao({
+        previa: comEndereco(),
+        config: CONFIG,
+        fixadas: [rejeitada],
+      });
+      expect(com.impressao).not.toBe(sem.impressao);
+    });
   });
 });
 

@@ -61,6 +61,7 @@ function previa(overrides: Partial<NotaFiscalPrevia> = {}): NotaFiscalPrevia {
       canceladoSemEstorno: { count: 0, cents: 0 },
     },
     configuracao: { problemas: [] },
+    exigencias: { ibscbsDeclarado: false, cnbsDefinido: false },
     avisos: ['xml_nao_assinado'],
     dps: {
       status: 'gerada',
@@ -99,6 +100,7 @@ function previa(overrides: Partial<NotaFiscalPrevia> = {}): NotaFiscalPrevia {
         nome: 'Titular sintético',
         resultadoCents: result.valor.resultadoDeTaxasCents,
         houveTroca: false,
+        temEndereco: false,
         dps: result.dps,
       },
     ],
@@ -301,4 +303,62 @@ it('2w3pg: DPS com troca exibe rastreio do recebedor mais recente', () => {
   expect(
     render({ ...base, notas: base.notas.map((n) => ({ ...n, houveTroca: false })) }),
   ).not.toContain('(houve troca)');
+});
+
+describe('NotaFiscalPainel — resumo compacto + "ver detalhes" (aperture-a070i)', () => {
+  const gerada = previa().dps;
+  const nota = (cpf: string, cents: number, temEndereco: boolean) => ({
+    cpf,
+    nome: `T ${cpf}`,
+    resultadoCents: cents,
+    houveTroca: false,
+    temEndereco,
+    dps: gerada,
+  });
+  const tres = (exigencias: NotaFiscalPrevia['exigencias']) =>
+    previa({
+      exigencias,
+      notas: [
+        nota('52998224725', 1000, true),
+        nota('11144477735', 500, false),
+        nota('39053344705', 250, false),
+      ],
+      pendencias: [{ campanhaId: 'c9', motivo: 'cpf_ausente_ou_invalido', resultadoCents: 300 }],
+    });
+  const item = (html: string, chave: string) =>
+    new RegExp(`data-resumo="${chave}"[^>]*>([\\s\\S]*?)</li>`).exec(html)?.[1] ?? '';
+
+  it('resumo: quantas notas, total, quantas sem endereço (IBS/CBS declarado) e pendências', () => {
+    const html = render(tres({ ibscbsDeclarado: true, cnbsDefinido: true }));
+    expect(item(html, 'notas')).toContain('3');
+    expect(item(html, 'notas')).toContain('R$ 17,50');
+    expect(item(html, 'sem_endereco')).toContain('2');
+    expect(item(html, 'prontas')).toContain('1');
+    expect(item(html, 'pendencias')).toContain('1');
+    expect(html).not.toContain('data-resumo="sem_nbs"');
+  });
+
+  it('sem NFSE_CNBS com IBS/CBS declarado: avisa que TODAS ficam bloqueadas', () => {
+    const html = render(tres({ ibscbsDeclarado: true, cnbsDefinido: false }));
+    expect(item(html, 'sem_nbs')).toContain('NFSE_CNBS');
+    expect(item(html, 'prontas')).toContain('0');
+  });
+
+  it('IBS/CBS omitido: endereço não bloqueia', () => {
+    const html = render(tres({ ibscbsDeclarado: false, cnbsDefinido: false }));
+    expect(html).not.toContain('data-resumo="sem_endereco"');
+    expect(html).not.toContain('data-resumo="sem_nbs"');
+    expect(item(html, 'prontas')).toContain('3');
+  });
+
+  it('os blocos por tomador ficam atrás de UM "ver detalhes" fechado', () => {
+    const html = render(tres({ ibscbsDeclarado: true, cnbsDefinido: true }));
+    const detalhes = html.match(/<details[^>]*data-testid="nf-detalhes"[^>]*>/g) ?? [];
+    expect(detalhes).toHaveLength(1);
+    expect(detalhes[0]).not.toMatch(/\sopen/);
+    const dentro = html.slice(html.indexOf('data-testid="nf-detalhes"'));
+    expect(dentro).toContain('Tomador: T 52998224725');
+    expect(html.slice(0, html.indexOf('data-testid="nf-detalhes"'))).not.toContain('Tomador:');
+    expect(html).toMatch(/<summary[^>]*>Ver detalhes \(3 tomadores\)<\/summary>/);
+  });
 });

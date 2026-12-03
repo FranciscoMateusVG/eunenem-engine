@@ -525,3 +525,89 @@ describe('leiaute RTC: cNBS antes de xDescServ (smoke 26/11, E1235)', () => {
     expect(validateDps(prod).errors).toEqual([]);
   });
 });
+
+describe('NFSE_IBSCBS=omitir (aperture-a070i): DPS sem o grupo IBSCBS', () => {
+  it.each([
+    'producao-2026-02',
+    'rtc-2026-11',
+  ] as const)('leiaute %s: sem IBSCBS, sem cIndOp e válida no XSD do leiaute', async (leiaute) => {
+    const { montarPreviaDps } = await import(
+      '../../../apps/eunenem-server/server/nfse/previa-mensal.js'
+    );
+    const { parseNfseConfig } = await import('../../../apps/eunenem-server/server/nfse/config.js');
+    const { validateDps, validateDpsRtc } = await import('../../helpers/nfse-xsd.js');
+    const previa = montarPreviaDps({
+      mes: '2026-11',
+      resultadoCents: 10000,
+      now: new Date('2026-12-02T15:00:00Z'),
+      config: parseNfseConfig({
+        NFSE_PRESTADOR_CNPJ: '12345678000195',
+        NFSE_MUNICIPIO_IBGE: '3106200',
+        NFSE_LEIAUTE_DPS: leiaute,
+        NFSE_IBSCBS: 'omitir',
+      }),
+      tomador: { cpf: '52998224725', nome: 'Titular sintético' },
+      ordinal: 1,
+    });
+    expect(previa.status).toBe('gerada');
+    if (previa.status !== 'gerada') return;
+    expect(previa.xml).not.toContain('<IBSCBS>');
+    expect(previa.xml).not.toContain('<cIndOp>');
+    const validar = leiaute === 'rtc-2026-11' ? validateDpsRtc : validateDps;
+    expect(validar(previa.xml).errors).toEqual([]);
+    expect(previa.campos.find((c) => c.tag === 'IBSCBS')?.valor).toBe(
+      'omitido (NFSE_IBSCBS=omitir)',
+    );
+  });
+});
+
+describe('decisão do contador (aperture-a070i, 02/12/2026): opção A', () => {
+  // cTribNac 10.02.02, NBS 1.0905.11.00 (Anexo B, LISTA.NBS_v2.0; TSCodNBS = 9
+  // dígitos sem pontos), CST 000, cClassTrib 000001, cIndOp 100301.
+  const ENV = {
+    NFSE_PRESTADOR_CNPJ: '12345678000195',
+    NFSE_MUNICIPIO_IBGE: '3106200',
+    NFSE_IBSCBS: 'declarar',
+    NFSE_CNBS: '109051100',
+    NFSE_CTRIB_NAC: '100202',
+  };
+  const endereco = {
+    cMun: '3106200',
+    cep: '30130003',
+    logradouro: 'Av. Afonso Pena',
+    numero: '1212',
+    bairro: 'Centro',
+  };
+
+  it.each([
+    'producao-2026-02',
+    'rtc-2026-11',
+  ] as const)('leiaute %s: DPS com esses valores passa no XSD oficial e nas regras E0234/E0322 do Anexo I', async (leiaute) => {
+    const { montarPreviaDps } = await import(
+      '../../../apps/eunenem-server/server/nfse/previa-mensal.js'
+    );
+    const { parseNfseConfig } = await import('../../../apps/eunenem-server/server/nfse/config.js');
+    const { validateDps, validateDpsRtc } = await import('../../helpers/nfse-xsd.js');
+    const { regrasAnexoI } = await import('../../helpers/fake-sefin.js');
+    const config = parseNfseConfig({ ...ENV, NFSE_LEIAUTE_DPS: leiaute });
+    expect(config.problemas).toEqual([]);
+    const previa = montarPreviaDps({
+      mes: '2026-11',
+      resultadoCents: 11545,
+      now: new Date('2026-12-02T15:00:00Z'),
+      config,
+      tomador: { cpf: '52998224725', nome: 'Titular sintético', endereco },
+      ordinal: 1,
+    });
+    if (previa.status !== 'gerada') throw new Error(previa.status);
+    const xml = previa.xml;
+    expect(xml).toContain('<cTribNac>100202</cTribNac>');
+    expect(xml).toContain('<cNBS>109051100</cNBS>');
+    expect(xml).toContain('<cIndOp>100301</cIndOp>');
+    expect(xml).toMatch(/<CST>000<\/CST><cClassTrib>000001<\/cClassTrib>/);
+    expect(xml).toContain('<end><endNac><cMun>3106200</cMun><CEP>30130003</CEP></endNac>');
+    const validar = leiaute === 'rtc-2026-11' ? validateDpsRtc : validateDps;
+    expect(validar(xml).errors).toEqual([]);
+    expect(regrasAnexoI(xml, null)).toEqual([]);
+  });
+});

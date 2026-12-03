@@ -1,5 +1,5 @@
 import type { inferRouterOutputs } from "@trpc/server";
-import { type FormEvent, useCallback, useId, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useId, useState } from "react";
 import { formatBRL } from "@/lib/formatBRL";
 import { trpc } from "@/lib/trpc.js";
 import type { AppRouter } from "../../../../../server/trpc/router.js";
@@ -13,7 +13,11 @@ import { formatInstante } from "../receita/types";
  * chama o servidor, que recalcula o plano e recusa se mudou. Cancelar exige
  * motivo e redigitar a chave de acesso.
  *
- * As partes visuais (`ConfirmacaoEmissao`, `ListaEmissoes`,
+ * Depois da emissão a tela mostra só o RESUMO (contagem por situação) e
+ * "Baixar todas" — ZIP com o XML de cada NFS-e + status.csv de todas
+ * (aperture-a070i). A lista nota a nota (consultar/cancelar) fica recolhida.
+ *
+ * As partes visuais (`ConfirmacaoEmissao`, `ResumoEmissoes`, `ListaEmissoes`,
  * `FormularioCancelamento`) são puras; `NotaFiscalEmissao` liga os hooks.
  */
 
@@ -45,7 +49,7 @@ const TEXTO_BLOQUEIO: Record<string, string> = {
     "Ambiente de produção configurado, mas a emissão em produção não foi liberada (NFSE_EMISSAO_PRODUCAO).",
   sem_notas: "Não há nota a emitir neste mês.",
   cnbs_obrigatorio:
-    "No leiaute da Reforma (IBS/CBS) a Receita exige o código NBS do serviço. Defina NFSE_CNBS (9 dígitos), com o contador.",
+    "Com IBS/CBS declarado a Receita exige o código NBS do serviço (E0322). Defina NFSE_CNBS (9 dígitos) com o contador — ou NFSE_IBSCBS=omitir, se o contador decidir não declarar IBS/CBS.",
   serie_divergente:
     "NFSE_SERIE mudou depois que o mês foi emitido. As notas pendentes usam a série já reservada; volte a série configurada para a original antes de reenviar.",
   competencia_divergente:
@@ -58,7 +62,7 @@ const MOTIVOS_PULADA: Record<string, string> = {
   nome_ausente: "Nome do titular ausente",
   nomes_divergentes_no_cpf: "Nomes divergentes para o mesmo CPF",
   tomador_cpf_nome: "CPF/nome do tomador inválido",
-  sem_endereco: "Sem endereço do titular (obrigatório no leiaute da Reforma)",
+  sem_endereco: "Sem endereço do titular (obrigatório com IBS/CBS declarado — E0234)",
 };
 
 const TEXTO_STATUS: Record<Emissao["status"], string> = {
@@ -256,6 +260,68 @@ export function ConfirmacaoEmissao({
         </button>
       </div>
     </section>
+  );
+}
+
+// ────────────────────────────────────────────────────────────────────
+//  Resumo + "Baixar todas" (puro)
+// ────────────────────────────────────────────────────────────────────
+
+const ORDEM_SITUACAO: readonly Emissao["status"][] = ["autorizada", "rejeitada", "incerta", "enviando", "pendente", "cancelada"];
+
+const ROTULO_SITUACAO: Record<Emissao["status"], string> = {
+  autorizada: "autorizada(s)",
+  rejeitada: "rejeitada(s)",
+  incerta: "sem resposta (consultar)",
+  enviando: "enviando",
+  pendente: "reservada(s), não enviada(s)",
+  cancelada: "cancelada(s)",
+};
+
+export function ResumoEmissoes({
+  emissoes,
+  baixando,
+  onBaixarTodas,
+  detalhes,
+}: {
+  emissoes: readonly Emissao[];
+  baixando: boolean;
+  onBaixarTodas: () => void;
+  /** Lista nota a nota (consultar/cancelar), recolhida por padrão. */
+  detalhes: ReactNode;
+}) {
+  if (emissoes.length === 0) {
+    return <p className="text-[13px] text-ink-soft">Nenhuma NFS-e emitida para este mês neste ambiente.</p>;
+  }
+  const contagem = new Map<Emissao["status"], number>();
+  for (const e of emissoes) contagem.set(e.status, (contagem.get(e.status) ?? 0) + 1);
+  const total = emissoes.reduce((s, e) => s + e.valorCents, 0);
+  return (
+    <div className="space-y-3 rounded-md border border-line bg-paper p-4" data-testid="nf-resumo">
+      <div className="flex flex-wrap items-center gap-3">
+        <p className="mr-auto text-[13px] text-ink">
+          <span className="font-mono">{emissoes.length} nota(s)</span> — {formatBRL(total)}
+        </p>
+        <button type="button" className={BOTAO_PRIMARIO} disabled={baixando} onClick={onBaixarTodas}>
+          {baixando ? "Preparando…" : "Baixar todas (ZIP)"}
+        </button>
+      </div>
+      <ul className="flex flex-wrap gap-2 text-[13px]">
+        {ORDEM_SITUACAO.filter((s) => contagem.has(s)).map((s) => (
+          <li key={s} data-situacao={s} className="rounded border border-line bg-cream-2/40 px-3 py-1 text-ink">
+            <span className="font-mono font-semibold">{contagem.get(s)}</span> {ROTULO_SITUACAO[s]}
+          </li>
+        ))}
+      </ul>
+      <p className="text-[12px] text-ink-mute">
+        O ZIP traz o XML de cada NFS-e emitida e um status.csv com tomador, CPF, valor, DPS, situação, número da
+        NFS-e e erro de todas as notas. O PDF (DANFSe) sai na Consulta Pública, pela chave de acesso.
+      </p>
+      <details className="text-[12px]">
+        <summary className="cursor-pointer text-[13px] font-semibold text-ink">Ver nota por nota (consultar, XML, cancelar)</summary>
+        <div className="mt-2">{detalhes}</div>
+      </details>
+    </div>
   );
 }
 
@@ -566,6 +632,19 @@ export function NotaFiscalEmissao({ mes, mesFechado, piso }: { mes: string; mesF
     [utils],
   );
 
+  const [baixando, setBaixando] = useState(false);
+  const baixarTodas = useCallback(async () => {
+    setBaixando(true);
+    try {
+      const r = await utils.admin.notaFiscal.pacote.fetch({ mes });
+      baixar(Uint8Array.from(atob(r.zipBase64), (c) => c.charCodeAt(0)), "application/zip", r.nome);
+    } catch (e) {
+      setMensagem(`Download falhou: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBaixando(false);
+    }
+  }, [utils, mes]);
+
   const ocupado = emitir.isPending || consultar.isPending || cancelar.isPending;
 
   return (
@@ -617,15 +696,22 @@ export function NotaFiscalEmissao({ mes, mesFechado, piso }: { mes: string; mesF
 
       {emissoes.error ? <p role="alert" className="text-[13px] text-red-800">{emissoes.error.message}</p> : null}
       {emissoes.data ? (
-        <ListaEmissoes
+        <ResumoEmissoes
           emissoes={emissoes.data}
-          ocupado={ocupado}
-          onConsultar={(id) => consultar.mutate({ id })}
-          onBaixarXml={(e, tipo) => void baixarXml(e, tipo)}
-          onCancelar={(e) => {
-            setMensagem(null);
-            setCancelando(e);
-          }}
+          baixando={baixando}
+          onBaixarTodas={() => void baixarTodas()}
+          detalhes={
+            <ListaEmissoes
+              emissoes={emissoes.data}
+              ocupado={ocupado}
+              onConsultar={(id) => consultar.mutate({ id })}
+              onBaixarXml={(e, tipo) => void baixarXml(e, tipo)}
+              onCancelar={(e) => {
+                setMensagem(null);
+                setCancelando(e);
+              }}
+            />
+          }
         />
       ) : null}
     </section>

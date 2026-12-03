@@ -7,6 +7,7 @@ import {
   FormularioCancelamento,
   ListaEmissoes,
   type PlanoEmissao,
+  ResumoEmissoes,
 } from '../../../apps/eunenem-server/pages/components/eunenem/admin/nota-fiscal/NotaFiscalEmissao.js';
 
 /**
@@ -295,5 +296,51 @@ describe('AcaoEmitir — botão "Emitir NFS-e" e o piso de competência (decidid
     const html = acao({ mesFechado: false, piso: semPiso });
     expect(botao(html)).toContain('disabled=""');
     expect(html).toContain('Só é possível emitir depois que o mês terminar.');
+  });
+});
+
+describe('ResumoEmissoes — contagem por situação + "Baixar todas" (aperture-a070i)', () => {
+  const resumo = (emissoes: readonly Emissao[], baixando = false) =>
+    render(
+      React.createElement(ResumoEmissoes, {
+        emissoes,
+        baixando,
+        onBaixarTodas: nada,
+        detalhes: React.createElement('p', null, 'LISTA-DETALHADA'),
+      }),
+    );
+
+  it('mostra só a contagem por situação e o total, não uma linha por nota', () => {
+    const html = resumo([
+      emissao({ id: 'a', status: 'autorizada' }),
+      emissao({ id: 'b', status: 'autorizada', valorCents: 500 }),
+      emissao({
+        id: 'c',
+        status: 'rejeitada',
+        numeroNfse: null,
+        chaveAcesso: null,
+        temNfseXml: false,
+      }),
+    ]);
+    expect(html).toMatch(/data-situacao="autorizada"[^>]*>[\s\S]*?2[\s\S]*?autorizadas?/);
+    expect(html).toMatch(/data-situacao="rejeitada"[^>]*>[\s\S]*?1[\s\S]*?rejeitada/);
+    expect(html).not.toContain('data-situacao="cancelada"');
+    expect(html).toContain('3 nota(s)');
+    expect(html).toContain('R$ 29,68');
+    // O detalhe nota a nota fica recolhido (fechado por padrão).
+    expect(html).toMatch(/<details(?![^>]*open)[^>]*>[\s\S]*LISTA-DETALHADA[\s\S]*<\/details>/);
+  });
+
+  it('botão "Baixar todas" (ZIP com as NFS-e + status.csv)', () => {
+    const html = resumo([emissao()]);
+    expect(html).toMatch(/<button[^>]*>Baixar todas \(ZIP\)<\/button>/);
+    expect(html).toContain('status.csv');
+    expect(resumo([emissao()], true)).toMatch(/<button[^>]*disabled=""[^>]*>Preparando…<\/button>/);
+  });
+
+  it('mês sem emissão: a mensagem de sempre, sem botão', () => {
+    const html = resumo([]);
+    expect(html).toContain('Nenhuma NFS-e emitida para este mês neste ambiente.');
+    expect(html).not.toContain('Baixar todas');
   });
 });

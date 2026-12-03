@@ -109,6 +109,13 @@ export interface NfseConfig {
   readonly pAliq: CampoConfig<string | null>;
   readonly inscricaoMunicipal: CampoConfig<string | null>;
   readonly cNBS: CampoConfig<string | null>;
+  /**
+   * Grupo IBSCBS da DPS (aperture-a070i). 'declarar' (padrão) manda a
+   * classificação fixa do contador — e então o Anexo I exige cNBS (E0322) e o
+   * endereço do tomador (E0234, cIndOp 100301). 'omitir' não manda o grupo
+   * (opcional no XSD); decisão fiscal do contador.
+   */
+  readonly ibscbs: CampoConfig<'declarar' | 'omitir'>;
   /** pTotTrib (não optante): percentuais fed/est/mun, TSDec3V2. */
   readonly pTotTrib: CampoConfig<PercentuaisTributos | null>;
   /** pTotTribSN (ME/EPP), TSDec2V2. */
@@ -240,6 +247,7 @@ export const NfseEnvShape = {
   NFSE_EMISSAO_PRODUCAO: z.string().optional(),
   NFSE_COMPETENCIA_MINIMA: z.string().optional(),
   NFSE_LEIAUTE_DPS: z.string().optional(),
+  NFSE_IBSCBS: z.string().optional(),
 };
 
 export function parseNfseConfig(env: NfseEnv): NfseConfig {
@@ -298,6 +306,7 @@ export function parseNfseConfig(env: NfseEnv): NfseConfig {
   const pAliq = campo<string | null, null>('NFSE_ALIQUOTA_ISS', AliquotaSchema, null);
   const inscricaoMunicipal = campo<string | null, string>('NFSE_INSCRICAO_MUNICIPAL', InscricaoMunicipalSchema, '12306200019');
   const cNBS = campo<string | null, null>('NFSE_CNBS', CNbsSchema, null);
+  const ibscbs = campo<'declarar' | 'omitir', 'declarar'>('NFSE_IBSCBS', z.enum(['declarar', 'omitir']), 'declarar');
   const pTotTrib = campo<PercentuaisTributos | null, PercentuaisTributos>('NFSE_P_TOT_TRIB', PTotTribSchema, { fed: '11.33', est: '0.00', mun: '3.00' });
   const pTotTribSN = campo<string | null, null>('NFSE_P_TOT_TRIB_SN', PTotTribSNSchema, null);
   const descricaoServico = campo('NFSE_DESCRICAO_SERVICO', DescricaoSchema, DESCRICAO_SERVICO_PADRAO);
@@ -323,6 +332,7 @@ export function parseNfseConfig(env: NfseEnv): NfseConfig {
     pAliq,
     inscricaoMunicipal,
     cNBS,
+    ibscbs,
     pTotTrib,
     pTotTribSN,
     certificado,
