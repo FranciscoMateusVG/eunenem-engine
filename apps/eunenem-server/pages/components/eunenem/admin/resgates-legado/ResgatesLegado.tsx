@@ -128,7 +128,7 @@ export function ResgatesLegadoLista(p: ResgatesListaProps) {
       )}
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex min-w-[220px] flex-1 flex-col gap-1 sm:max-w-md">
-          <span className={label}>Buscar (nome ou nº do perfil)</span>
+          <span className={label}>Buscar (nome, nº do perfil ou CPF)</span>
           <input
             id="admin-resgates-legado-busca"
             type="search"

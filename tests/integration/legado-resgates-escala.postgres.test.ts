@@ -143,6 +143,11 @@ const maxLoops = (planos: { nos: Plano[] }[], alvo = /./) =>
     ),
   );
 const BENEFICIARIOS = /^legado_beneficiarios/;
+/** CPF search must hit the CPF index; "com saldo" + CPF may start from the smaller com_saldo one. */
+const indicesCpf = (sqlText: string, input: { comSaldo?: boolean }) =>
+  /\bLIMIT\b/.test(sqlText) && input.comSaldo
+    ? ['legado_beneficiarios_cpf_idx', 'legado_beneficiarios_com_saldo_idx']
+    : ['legado_beneficiarios_cpf_idx'];
 
 const P = (i: number) => PRIMEIRO_PERFIL + i;
 const ULTIMO_QUITADO = P(ESCALA_REAL.perfis - 1);
@@ -293,6 +298,34 @@ function cenarios(rotulo: string) {
         const { ms, planos } = await medir(() => listarResgates(db, input));
         expect(ms, JSON.stringify(input)).toBeLessThan(LIMITE_MS);
         expect(maxLoops(planos, BENEFICIARIOS), JSON.stringify(input)).toBeLessThan(10);
+      }
+    });
+
+    it(`CPF search (masked or not) answers in < ${LIMITE_MS} ms through the CPF index (aperture-i8x75)`, async () => {
+      // contaSintetica: documento 000000000NN with NN = profileId % 100, every profile with i % 3 !== 0.
+      const alvo = P(7);
+      const cpf = `000000000${String(alvo % 100).padStart(2, '0')}`;
+      const mascarado = `${cpf.slice(0, 3)}.${cpf.slice(3, 6)}.${cpf.slice(6, 9)}-${cpf.slice(9)}`;
+      for (const input of [
+        { busca: cpf, page: 1, pageSize: 50 },
+        { busca: mascarado, page: 1, pageSize: 50 },
+        { busca: mascarado, comSaldo: true, page: 1, pageSize: 50 },
+      ]) {
+        const { resultado, ms, planos } = await medir(() => listarResgates(db, input));
+        expect(ms, JSON.stringify(input)).toBeLessThan(LIMITE_MS);
+        for (const p of planos) expect(p.execMs).toBeLessThan(LIMITE_MS);
+        const comCpf = planos.filter((p) => /regexp_replace/.test(p.sql));
+        expect(comCpf.length, JSON.stringify(input)).toBe(2);
+        for (const p of comCpf) {
+          const usados = [...indices([p])];
+          expect(
+            usados.some((i) => indicesCpf(p.sql, input).includes(i)),
+            `${usados}`,
+          ).toBe(true);
+        }
+        expect(maxLoops(planos, BENEFICIARIOS), JSON.stringify(input)).toBeLessThan(10);
+        expect(resultado.items.map((i) => i.legacyProfileId)).toContain(alvo);
+        expect(resultado.items.every((i) => i.legacyProfileId % 100 === alvo % 100)).toBe(true);
       }
     });
 

@@ -57,7 +57,13 @@ function leituraBase() {
       perfilSintetico(204, 'Dora Lima'),
       perfilSintetico(205, 'Eva Rocha'),
     ],
-    contas: [contaSintetica(201), contaSintetica(202), contaSintetica(203), contaSintetica(205)],
+    contas: [
+      contaSintetica(201),
+      contaSintetica(202),
+      // Legacy bank_accounts.document_number is free text: a masked CPF must match too.
+      { ...contaSintetica(203), documento: '529.982.247-25' },
+      contaSintetica(205),
+    ],
   });
 }
 const opts = {
@@ -152,6 +158,24 @@ describe('Resgates 1.0 admin: list + detail', () => {
     expect(filtrado.totalCount).toBe(2);
     const paginado = await listarResgates(rig.db, { page: 2, pageSize: 2 });
     expect(paginado.items.map((i) => i.legacyProfileId)).toEqual([203, 204]);
+  });
+
+  it('searches by the beneficiary CPF, with or without mask, exact match only (aperture-i8x75)', async () => {
+    const ids = async (busca: string, extra: { comSaldo?: boolean } = {}) => {
+      const r = await listarResgates(rig.db, { busca, ...extra, page: 1, pageSize: 50 });
+      return { ids: r.items.map((i) => i.legacyProfileId), total: r.totalCount };
+    };
+    expect(await ids('52998224725')).toEqual({ ids: [203], total: 1 });
+    expect(await ids('529.982.247-25')).toEqual({ ids: [203], total: 1 });
+    expect(await ids(' 529.982.247-25 ', { comSaldo: true })).toEqual({ ids: [203], total: 1 });
+    expect(await ids('00000000002')).toEqual({ ids: [202], total: 1 });
+    expect(await ids('000.000.000-02')).toEqual({ ids: [202], total: 1 });
+    // Exact match: a partial CPF or an unknown one finds nobody.
+    expect(await ids('529.982.247-2')).toEqual({ ids: [], total: 0 });
+    expect(await ids('11144477735')).toEqual({ ids: [], total: 0 });
+    // Name and profile-id search keep working.
+    expect((await ids('carla')).ids).toEqual([203]);
+    expect((await ids('203')).ids).toEqual([203]);
   });
 
   it('detail shows origin, items, gross/fees/net, bank data and snapshot date', async () => {
