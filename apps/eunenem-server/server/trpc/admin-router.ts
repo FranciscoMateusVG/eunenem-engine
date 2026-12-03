@@ -6,6 +6,16 @@ import { loadAnalyticsFunil, loadAnalyticsVendas } from '../admin-analytics.js';
 import { FinanceiroContestacaoMedError } from "../../../../src/errors/pagamentos/financeiro/contestacao-med.error.js";
 import { ContestacaoInvalidaError, registrarContestacao, resolverContestacao, listarContestacoes } from "../admin-pix-contestacoes.js";
 import { loadEstatisticas } from '../admin-estatisticas.js';
+import {
+  corrigirRegistro,
+  detalharResgate,
+  listarResgates,
+  registrarTransferencia,
+  ResgateLegadoConflitoError,
+  ResgateLegadoInvalidoError,
+  ResgateLegadoNaoEncontradoError,
+  STATUS_RESGATE_LEGADO,
+} from '../legado-resgates/admin.js';
 import { loadReceitaComLucro } from "../admin-lucro.js";
 import { consultarRecuperacaoRepasse, recuperarRepasse, RecoveryInputSchema } from '../../../../src/use-cases/pagamentos/financeiro/consultar-recuperacao-repasse.js';
 import { CampanhaCompartilhamentoPostgres, EmailJaMembroCampanhaError } from '../../../../src/adapters/arrecadacao/campanha-compartilhamento.postgres.js';
@@ -312,6 +322,8 @@ const LegacyUsersPageSchema = z.object({
   }),
 });
 
+const LEGADO_RESGATES_BUSCA_SEGURA = /^[^\u0000-\u001f\u007f-\u009f\u2028\u2029]*$/u;
+
 const legacyUsersRouter = t.router({
   listPaginated: adminProcedure
     .input(
@@ -342,7 +354,79 @@ const legacyUsersRouter = t.router({
         throw error;
       }
     }),
+
+  /**
+   * Resgates 1.0 (aperture-gjx7j) — saldos do EuNeném 1.0 importados do
+   * snapshot MySQL. `registrar`/`corrigir` só REGISTRAM uma transferência
+   * feita por fora: nenhuma chamada Inter/Stripe, nenhum envio de dinheiro.
+   */
+  resgates: t.router({
+    listar: adminProcedure
+      .input(
+        z.object({
+          busca: z.string().max(120).regex(LEGADO_RESGATES_BUSCA_SEGURA).optional(),
+          status: z.enum(STATUS_RESGATE_LEGADO).optional(),
+          page: z.number().int().min(1).max(100_000),
+          pageSize: z.number().int().min(1).max(100),
+        }),
+      )
+      .query(({ ctx, input }) => listarResgates(ctx.deps.db, input)),
+    detalhe: adminProcedure
+      .input(z.object({ legacyProfileId: z.number().int().positive() }))
+      .query(async ({ ctx, input }) => {
+        const d = await detalharResgate(ctx.deps.db, input.legacyProfileId);
+        if (!d) throw new TRPCError({ code: "NOT_FOUND", message: "Beneficiária do 1.0 não encontrada." });
+        return d;
+      }),
+    registrar: adminProcedure
+      .input(
+        z.object({
+          legacyProfileId: z.number().int().positive(),
+          valorCents: z.number().int().positive(),
+          dataEfetiva: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+          referenciaBancaria: z.string().max(200),
+          motivo: z.string().max(1000),
+          idempotencyKey: z.string().min(8).max(100),
+          versaoEsperada: z.number().int().nonnegative(),
+        }),
+      )
+      .mutation(({ ctx, input }) =>
+        comErrosResgateLegado(() =>
+          registrarTransferencia(ctx.deps.db, ctx.adminUsuario.email, input, ctx.deps.clock()),
+        ),
+      ),
+    corrigir: adminProcedure
+      .input(
+        z.object({
+          baixaId: z.string().uuid(),
+          motivo: z.string().max(1000),
+          idempotencyKey: z.string().min(8).max(100),
+          versaoEsperada: z.number().int().nonnegative(),
+          novo: z
+            .object({
+              valorCents: z.number().int().positive(),
+              dataEfetiva: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+              referenciaBancaria: z.string().max(200),
+            })
+            .optional(),
+        }),
+      )
+      .mutation(({ ctx, input }) =>
+        comErrosResgateLegado(() => corrigirRegistro(ctx.deps.db, ctx.adminUsuario.email, input, ctx.deps.clock())),
+      ),
+  }),
 });
+
+async function comErrosResgateLegado<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error: unknown) {
+    if (error instanceof ResgateLegadoInvalidoError) throw new TRPCError({ code: "BAD_REQUEST", message: error.message });
+    if (error instanceof ResgateLegadoConflitoError) throw new TRPCError({ code: "CONFLICT", message: error.message });
+    if (error instanceof ResgateLegadoNaoEncontradoError) throw new TRPCError({ code: "NOT_FOUND", message: error.message });
+    throw error;
+  }
+}
 
 /* ─────────────────────────────────────────────────────────────────────────
  * usuarios.financeiro.* — detalhe financeiro do usuário no admin

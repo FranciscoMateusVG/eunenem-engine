@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AdminShell } from "@/components/eunenem/admin/AdminShell";
+import { MigradosTabs } from "@/components/eunenem/admin/resgates-legado/ResgatesLegado";
 import {
   MigradosCounts,
   MigradosTable,
@@ -108,6 +109,7 @@ export function AdminMigradosPage() {
           <h1 className="text-[18px] font-semibold tracking-tight text-ink">
             Legado e migração
           </h1>
+          <MigradosTabs active="usuarios" />
           <p className="max-w-2xl text-[13px] leading-relaxed text-ink-soft">
             Quem consta no snapshot do EuNeném 1.0 e o que o servidor consegue
             evidenciar sobre cada e-mail no 2.0. Estar na lista, ter conta ou

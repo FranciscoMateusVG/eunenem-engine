@@ -13,6 +13,7 @@ import { AdminDespesasPage } from './AdminDespesasPage.js';
 import { AdminRepasseDetailPage } from './AdminRepasseDetailPage.js';
 import { AdminCatalogoPage } from './AdminCatalogoPage.js';
 import { AdminMigradosPage } from './AdminMigradosPage.js';
+import { AdminResgatesLegadoPage } from './AdminResgatesLegadoPage.js';
 import { AdminRepassesPage } from './AdminRepassesPage.js';
 import { AdminUsuarioPage } from './AdminUsuarioPage.js';
 import { AuthDemoPage } from './AuthDemoPage.js';
@@ -85,6 +86,7 @@ export function resolveRoute(pathname: string):
   | { kind: 'admin-repasses' }
   | { kind: 'admin-catalogo' }
   | { kind: 'admin-migrados' }
+  | { kind: 'admin-resgates-legado'; legacyProfileId?: number }
   | { kind: 'admin-repasse-detail'; idRepasse: string }
   | { kind: 'not-found' } {
   // Marketing landing page (aperture-q1j2) — exact "/" only.
@@ -234,6 +236,12 @@ export function resolveRoute(pathname: string):
   if (pathname === '/admin/migrados' || pathname === '/admin/migrados/') {
     return { kind: 'admin-migrados' };
   }
+  // aperture-gjx7j — "Resgates 1.0" sub-tab of Legado e migração (+ detail).
+  if (pathname === '/admin/migrados/resgates' || pathname === '/admin/migrados/resgates/') {
+    return { kind: 'admin-resgates-legado' };
+  }
+  const resgateLegado = /^\/admin\/migrados\/resgates\/([1-9]\d{0,9})\/?$/.exec(pathname);
+  if (resgateLegado) return { kind: 'admin-resgates-legado', legacyProfileId: Number(resgateLegado[1]) };
   // aperture-lcug3 — Estatísticas em sub-seções, uma rota por aba:
   // /admin/estatisticas (Funil), /vendas, /listas, /financeiro, /trafego, /saude.
   const secaoEstatisticas = secaoFromPath(pathname);
@@ -484,6 +492,8 @@ function pickPage(route: ReturnType<typeof resolveRoute>, pathname: string) {
   if (route.kind === 'admin-repasses') return <AdminRepassesPage />;
   if (route.kind === 'admin-catalogo') return <AdminCatalogoPage />;
   if (route.kind === 'admin-migrados') return <AdminMigradosPage />;
+  if (route.kind === 'admin-resgates-legado')
+    return <AdminResgatesLegadoPage legacyProfileId={route.legacyProfileId} />;
   if (route.kind === 'admin-repasse-detail')
     return <AdminRepasseDetailPage idRepasse={route.idRepasse} />;
   return <NotFoundPage pathname={pathname} />;
