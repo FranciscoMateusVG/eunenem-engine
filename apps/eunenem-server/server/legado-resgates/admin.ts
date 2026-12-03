@@ -83,6 +83,25 @@ interface EscopoSaldos {
   /** Only saldo > 0. Baixas never sum below zero, so saldo > 0 ⇒ present with saldo_original_cents > 0. */
   readonly comSaldo?: boolean;
   readonly legacyProfileId?: number;
+  /** Only the active snapshot's rows whose bank-account document is this CPF (11 digits). */
+  readonly cpf?: string;
+}
+
+/**
+ * `documento` is the raw legacy `bank_accounts.document_number` (free text,
+ * masked or not): compare digits only. Written verbatim so the planner matches
+ * `legado_beneficiarios_cpf_idx` (aperture-i8x75) — keep both in sync.
+ */
+const documentoDigitos = (alias: string) => sql.raw(`regexp_replace(${alias}.documento, '[^0-9]', '', 'g')`);
+
+/**
+ * A search that is a CPF — 11 digits, optionally masked as 000.000.000-00 —
+ * normalized to its digits; anything else is a name / profile-id search.
+ * Profile ids have at most 9 digits, so the two never overlap.
+ */
+export function cpfDaBusca(busca: string): string | null {
+  const b = busca.trim();
+  return /^\d{3}\.?\d{3}\.?\d{3}-?\d{2}$/.test(b) ? b.replace(/\D/g, '') : null;
 }
 
 /**
@@ -120,10 +139,12 @@ function saldosCte(snapshotId: string, escopo: EscopoSaldos = {}) {
       FROM legado_beneficiarios b
       WHERE b.snapshot_id = ${snapshotId} AND ${doPerfil('b.legacy_profile_id')}
         AND ${escopo.comSaldo ? sql`b.saldo_original_cents > 0` : sql`true`}
+        AND ${escopo.cpf === undefined ? sql`true` : sql`${documentoDigitos('b')} = ${escopo.cpf}`}
       UNION ALL
       SELECT reg.legacy_profile_id, false, NULL, NULL, false, 0, 0, 0, 0, 0, 0, true, '{}'
       FROM reg
-      WHERE ${escopo.comSaldo ? sql`false` : sql`true`}
+      -- Absent from the active snapshot ⇒ no bank account there to match a CPF.
+      WHERE ${escopo.comSaldo || escopo.cpf !== undefined ? sql`false` : sql`true`}
         AND NOT EXISTS (
           SELECT 1 FROM legado_beneficiarios b WHERE b.snapshot_id = ${snapshotId} AND b.legacy_profile_id = reg.legacy_profile_id
         )
@@ -215,17 +236,24 @@ export async function listarResgates(
     };
   }
   const busca = input.busca?.trim() ?? '';
+  // Never log or trace `cpf`: it only goes to Postgres as a bound parameter.
+  const cpf = cpfDaBusca(busca);
   const id = /^\d{1,9}$/.test(busca) ? Number(busca) : null;
   const like = `%${busca.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   const filtroBusca =
     busca === ''
       ? sql`true`
-      : sql`(legacy_profile_id = ${id} OR nome ILIKE ${like} OR nome_responsavel ILIKE ${like})`;
+      : cpf !== null
+        ? sql`legacy_profile_id IN (
+            SELECT b.legacy_profile_id FROM legado_beneficiarios b
+            WHERE b.snapshot_id = ${snapshot.id} AND ${documentoDigitos('b')} = ${cpf}
+          )`
+        : sql`(legacy_profile_id = ${id} OR nome ILIKE ${like} OR nome_responsavel ILIKE ${like})`;
   const filtroStatus = input.status ? sql`status = ${input.status}` : sql`true`;
   const filtroSaldo = input.comSaldo ? sql`saldo_cents > 0` : sql`true`;
 
   const pagina = await sql<LinhaSaldo>`
-    ${saldosCte(snapshot.id, { comSaldo: input.comSaldo })}
+    ${saldosCte(snapshot.id, { comSaldo: input.comSaldo, ...(cpf === null ? {} : { cpf }) })}
     SELECT ${SELECT_SALDO} FROM saldos WHERE ${filtroBusca} AND ${filtroStatus} AND ${filtroSaldo}
     ORDER BY legacy_profile_id LIMIT ${input.pageSize} OFFSET ${(input.page - 1) * input.pageSize}
   `.execute(db);
