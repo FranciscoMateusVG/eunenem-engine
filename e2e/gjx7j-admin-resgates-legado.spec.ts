@@ -78,6 +78,7 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
           pagamentoSintetico({ familia: 'nova', id: 3, profileId: 203 }),
           pagamentoSintetico({ familia: 'nova', id: 4, profileId: 203 }),
           pagamentoSintetico({ familia: 'nova', id: 5, profileId: 204 }),
+          pagamentoSintetico({ familia: 'nova', id: 6, profileId: 205 }),
         ],
         pedidos: [
           pedidoSintetico({ familia: 'antiga', id: 1, profileId: 202, amount: 9000 }),
@@ -88,16 +89,25 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
             amount: 9000,
             status: 'unknown',
           }),
+          pedidoSintetico({
+            familia: 'nova',
+            id: 2,
+            profileId: 205,
+            amount: 9000,
+            status: 'transferred',
+          }),
         ],
         vinculos: [
           { familia: 'antiga', pedidoId: 1, pagamentoId: 1 },
           { familia: 'nova', pedidoId: 1, pagamentoId: 4 },
+          { familia: 'nova', pedidoId: 2, pagamentoId: 6 },
         ],
         perfis: [
           perfilSintetico(201, 'Ana Silva'),
           perfilSintetico(202, 'Bruna Costa'),
           perfilSintetico(203, 'Carla Dias'),
           perfilSintetico(204, 'Dora Lima'),
+          perfilSintetico(205, 'Eva Rocha'),
         ],
         contas: [contaSintetica(201), contaSintetica(202), contaSintetica(203)],
       }),
@@ -119,12 +129,17 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
       const context = await browser.newContext({ viewport });
       const externas: string[] = [];
       const erros: string[] = [];
-      await context.route('**/*', (route) => {
+      let atrasarRegistro = false;
+      await context.route('**/*', async (route) => {
         const u = new URL(route.request().url());
         if (
           ['localhost', '127.0.0.1'].includes(u.hostname) ||
           ['data:', 'blob:'].includes(u.protocol)
         ) {
+          // Holds a registration in flight long enough to try leaving the modal.
+          if (atrasarRegistro && u.pathname.includes('resgates.registrar')) {
+            await new Promise((r) => setTimeout(r, 2000));
+          }
           return route.continue();
         }
         // The app shell itself loads fonts + Stripe.js on every page (blocked here);
@@ -142,11 +157,17 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
         if (r.status() >= 500) erros.push(`HTTP ${r.status()} ${new URL(r.url()).pathname}`);
       });
 
-      // Lista: sub-aba, busca, status.
+      // Lista: sub-aba, padrão "com saldo" (aperture-vi6zx), Todos, busca, status.
       await page.goto('/admin/migrados');
       await page.getByRole('link', { name: 'Resgates 1.0' }).click();
       await expect(page).toHaveURL(/\/admin\/migrados\/resgates$/);
       await expect(page.getByText('Ver detalhes')).toHaveCount(4);
+      await expect(page.getByText('Eva Rocha')).toHaveCount(0);
+      await expect(page.getByLabel('Mostrar')).toHaveValue('com_saldo');
+      await page.getByLabel('Mostrar').selectOption('todos');
+      await expect(page.getByText('Ver detalhes')).toHaveCount(5);
+      await expect(page.getByText('Eva Rocha')).toBeVisible();
+      await page.getByLabel('Mostrar').selectOption('com_saldo');
       await page.getByLabel('Status').selectOption('em_revisao');
       await expect(page.getByText('Carla Dias')).toBeVisible();
       await expect(page.getByText('Ver detalhes')).toHaveCount(1);
@@ -162,18 +183,60 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
       });
       await semOverflow(page, `lista ${tag}`);
 
-      // Em revisão: detalhe visível, registro bloqueado.
-      await page.goto('/admin/migrados/resgates/203');
-      await expect(page.getByText('pedido com status “unknown”').first()).toBeVisible();
-      await expect(page.getByText('Registro bloqueado: o saldo está em revisão.')).toBeVisible();
+      // Em revisão: "Ver detalhes" abre o modal SOBRE a lista (sem navegar);
+      // registro bloqueado; Esc fecha e volta a URL da lista.
+      const dialog = page.getByRole('dialog');
+      await page
+        .getByRole('row', { name: /Carla Dias/ })
+        .getByRole('link', { name: 'Ver detalhes' })
+        .click();
+      await expect(dialog).toBeVisible();
+      await expect(page).toHaveURL(/\/admin\/migrados\/resgates\?perfil=203$/);
+      await expect(page.getByText('Ver detalhes'), 'a lista continua atrás do modal').toHaveCount(
+        4,
+      );
+      await expect(dialog.getByText('pedido com status “unknown”').first()).toBeVisible();
+      await expect(dialog.getByText('Registro bloqueado: o saldo está em revisão.')).toBeVisible();
       await expect(
-        page.getByRole('button', { name: 'Registrar transferência realizada' }),
+        dialog.getByRole('button', { name: 'Registrar transferência realizada' }),
       ).toHaveCount(0);
+      // Keyboard stays inside the dialog (Tab and Shift+Tab wrap).
+      const focoNoDialogo = () =>
+        page.evaluate(() => !!document.activeElement?.closest('[role="dialog"]'));
+      // The page behind is inert (first key: Shift+Tab right after opening).
+      expect(
+        await page.evaluate(() => !!document.querySelector('table')?.closest('[inert]')),
+        'lista atrás do modal fica inert',
+      ).toBe(true);
+      for (let i = 0; i < 12; i++) {
+        await page.keyboard.press(i % 3 === 0 ? 'Shift+Tab' : 'Tab');
+        expect(await focoNoDialogo(), `foco preso no modal (tecla ${i})`).toBe(true);
+      }
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+      await expect(page).toHaveURL(/\/admin\/migrados\/resgates$/);
+      // Focus returns to the link that opened it.
+      expect(
+        await page.evaluate(() => document.activeElement?.closest('tr')?.textContent ?? ''),
+      ).toContain('Carla Dias');
+      // Voltar do navegador reabre o modal (o modal vive na URL).
+      await page.goBack();
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole('button', { name: 'Fechar', exact: true }).click();
+      await expect(dialog).toHaveCount(0);
 
-      // Detalhe + registro (uma vez, no desktop) + correção.
+      // O link antigo /resgates/:id vira lista + modal.
       await page.goto('/admin/migrados/resgates/202');
-      await expect(page.getByText('Bruna Costa')).toBeVisible();
-      await expect(page.getByText('CPF: 00000000002')).toBeVisible();
+      await expect(page).toHaveURL(/\/admin\/migrados\/resgates\?perfil=202$/);
+      await expect(dialog.getByText('Bruna Costa')).toBeVisible();
+
+      // Deep-link + registro (uma vez, no desktop) + correção, tudo no modal.
+      await page.goto('/admin/migrados/resgates?perfil=202');
+      await expect(dialog.getByText('Bruna Costa')).toBeVisible();
+      await expect(dialog.getByText('CPF: 00000000002')).toBeVisible();
+      await expect(page.getByText('Ver detalhes'), 'a lista continua atrás do modal').toHaveCount(
+        4,
+      );
       if (!registrou) {
         await page.getByRole('button', { name: 'Registrar transferência realizada' }).click();
         await expect(page.getByText('Este registro não envia dinheiro.')).toBeVisible();
@@ -203,6 +266,43 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
         await expect(page.getByText('reversão (correção)')).toBeVisible();
         await expect(page.getByText('corrigida depois')).toBeVisible();
         registrou = true;
+      } else {
+        // Mobile: registro no modal com a requisição presa em voo — voltar,
+        // Esc e Tab não tiram o modal nem o resultado.
+        await page.goto('/admin/migrados/resgates');
+        await page
+          .getByRole('row', { name: /Ana Silva/ })
+          .getByRole('link', { name: 'Ver detalhes' })
+          .click();
+        await expect(dialog.getByText('Ana Silva')).toBeVisible();
+        await dialog.getByRole('button', { name: 'Registrar transferência realizada' }).click();
+        await page.getByLabel(/Valor transferido/).fill('30,00');
+        await page.getByLabel('Data efetiva').fill('2026-12-01');
+        await page.getByLabel(/Referência bancária/).fill('E2E-PIX-0375');
+        await page.getByLabel('Motivo').fill('PIX manual registrado pelo celular');
+        await page.getByRole('button', { name: 'Revisar' }).click();
+        atrasarRegistro = true;
+        await page.getByRole('button', { name: 'Confirmar' }).click();
+        await expect(dialog.getByRole('button', { name: 'Fechar', exact: true })).toBeDisabled();
+        // Leaving the document asks first; in-app back is undone.
+        expect(
+          await page.evaluate(() => {
+            const e = new Event('beforeunload', { cancelable: true });
+            window.dispatchEvent(e);
+            return e.defaultPrevented;
+          }),
+        ).toBe(true);
+        await page.goBack();
+        await page.keyboard.press('Escape');
+        for (let i = 0; i < 6; i++) {
+          await page.keyboard.press('Tab');
+          expect(await focoNoDialogo(), `foco preso com envio em voo (tecla ${i})`).toBe(true);
+        }
+        await expect(dialog).toBeVisible();
+        await expect(page).toHaveURL(/\/admin\/migrados\/resgates\?perfil=201$/);
+        await expect(dialog.getByText('transferência registrada')).toBeVisible({ timeout: 10_000 });
+        atrasarRegistro = false;
+        await expect(dialog.getByRole('button', { name: 'Fechar', exact: true })).toBeEnabled();
       }
       await page.screenshot({
         path: testInfo.outputPath(`resgates-detalhe-${tag}.png`),
@@ -220,6 +320,7 @@ test('gjx7j: Resgates 1.0 — buscar, filtrar, detalhar, registrar e corrigir', 
     expect(baixas.rows.map((b) => [b.tipo, Number(b.valor)]).sort()).toEqual(
       [
         ['reversao', -5000],
+        ['transferencia', 3000],
         ['transferencia', 4000],
         ['transferencia', 5000],
       ].sort(),

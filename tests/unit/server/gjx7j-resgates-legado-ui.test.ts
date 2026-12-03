@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { perfilDaBusca } from '../../../apps/eunenem-server/pages/AdminResgatesLegadoPage.js';
 import { resolveRoute } from '../../../apps/eunenem-server/pages/App.js';
 import {
   type DetalheResgateLegado,
@@ -22,6 +23,7 @@ import {
   MigradosTabs,
   RegistrarTransferencia,
   ResgateLegadoDetalhe,
+  ResgateLegadoModal,
   ResgatesLegadoLista,
 } from '../../../apps/eunenem-server/pages/components/eunenem/admin/resgates-legado/ResgatesLegado.js';
 
@@ -72,7 +74,8 @@ const PAGINA: PaginaResgatesLegado = {
     },
   ],
   totalCount: 2,
-  counts: { em_revisao: 0, a_pagar: 1, disponivel_nao_solicitado: 1, quitado: 0, sem_saldo: 0 },
+  counts: { em_revisao: 0, a_pagar: 1, disponivel_nao_solicitado: 1, quitado: 3, sem_saldo: 0 },
+  comSaldoCount: 2,
   totais: { saldoOriginalCents: 26266, registradoCents: 5000, saldoCents: 21266 },
 };
 
@@ -158,6 +161,71 @@ describe('routing', () => {
     expect(resolveRoute('/admin/migrados/resgates/abc').kind).toBe('not-found');
     expect(resolveRoute('/admin/migrados')).toEqual({ kind: 'admin-migrados' });
   });
+  it('deep-links the detail modal through ?perfil= (aperture-vi6zx)', () => {
+    expect(perfilDaBusca('?perfil=203')).toBe(203);
+    expect(perfilDaBusca('?x=1&perfil=7')).toBe(7);
+    for (const ruim of [
+      '',
+      '?perfil=',
+      '?perfil=0',
+      '?perfil=abc',
+      '?perfil=-1',
+      '?perfil=12345678901',
+    ]) {
+      expect(perfilDaBusca(ruim)).toBeNull();
+    }
+  });
+});
+
+describe('detail modal (aperture-vi6zx)', () => {
+  const modal = (ocupado: boolean) =>
+    renderToStaticMarkup(
+      createElement(ResgateLegadoModal, {
+        titulo: 'Perfil 1.0 #203',
+        onFechar: noop,
+        ocupado,
+        children: createElement(ResgateLegadoDetalhe, {
+          d: DETALHE,
+          acoes: createElement(RegistrarTransferencia, {
+            saldoCents: 1000,
+            hoje: '2026-12-02',
+            pending: false,
+            error: null,
+            onConfirmar: noop,
+          }),
+        }),
+      }),
+    );
+  it('is an accessible dialog over the list carrying the detail and its actions', () => {
+    const html = modal(false);
+    expect(html).toMatch(
+      /role="dialog" aria-modal="true" aria-labelledby="admin-resgates-legado-modal-titulo"/,
+    );
+    expect(html).toContain('id="admin-resgates-legado-modal-titulo"');
+    expect(html).toContain('Perfil 1.0 #203');
+    expect(html).toContain('Carla Dias');
+    expect(html).toContain('Registrar transferência realizada');
+    expect(html).toMatch(/<button[^>]*>Fechar<\/button>/);
+    expect(html).not.toMatch(/disabled=""[^>]*>Fechar/);
+  });
+  it('cannot be closed while a registration or correction is in flight', () => {
+    const html = modal(true);
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Fechar<\/button>/);
+    expect(html).toMatch(/aria-label="Fechar detalhes"[^>]*disabled=""/);
+  });
+  it('the page opens the detail in the modal over the list, not on another page', () => {
+    const page = src('pages/AdminResgatesLegadoPage.tsx');
+    expect(page).toContain('<ResgateLegadoModal');
+    expect(page).toMatch(
+      /<Detalhe\s+key=\{perfil\}\s+legacyProfileId=\{perfil\}\s+onFechar=\{fechar\}/,
+    );
+    expect(page).not.toContain('voltar para a lista');
+    // Same write guarantees as before: the server's version travels with every write.
+    expect(page).toContain(
+      'registrar.mutate({ ...dados, legacyProfileId, versaoEsperada: d.versao })',
+    );
+    expect(page).toContain('corrigir.mutate({ ...dados, versaoEsperada: d.versao })');
+  });
 });
 
 describe('tabs', () => {
@@ -180,9 +248,12 @@ describe('list', () => {
     onBusca: noop,
     status: '',
     onStatus: noop,
+    comSaldo: true,
+    onComSaldo: noop,
     page: 1,
     pageSize: 50,
     onPage: noop,
+    onVerDetalhes: noop,
   });
   it('renders search, status filter with server counts, totals, snapshot date and detail links', () => {
     expect(html).toContain('Buscar (nome ou nº do perfil)');
@@ -191,8 +262,13 @@ describe('list', () => {
     expect(html).toMatch(/R\$\s126,33/);
     expect(html).toMatch(/R\$\s212,66/);
     expect(html).toContain('01/12/2026');
-    expect(html).toContain('href="/admin/migrados/resgates/204"');
+    expect(html).toContain('href="/admin/migrados/resgates?perfil=204"');
     expect(html).toContain('Ver detalhes');
+  });
+  it('defaults to "com saldo" and keeps "Todos" with its count (aperture-vi6zx)', () => {
+    expect(html).toMatch(/<option value="com_saldo" selected="">Com saldo \(2\)<\/option>/);
+    expect(html).toContain('<option value="todos">Todos (5)</option>');
+    expect(html).toContain('<option value="" selected="">Todos os status</option>');
   });
   it('flags missing bank data without exposing any bank data', () => {
     expect(html).toContain('sem dados bancários');
