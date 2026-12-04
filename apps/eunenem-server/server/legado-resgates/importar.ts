@@ -86,10 +86,25 @@ export interface ContaBancariaLegado {
 
 const DT = (col: string, alias: string) => `DATE_FORMAT(${col}, '%Y-%m-%d %H:%i:%s') AS ${alias}`;
 
+/**
+ * Legacy MySQL text can hold NUL (0x00), which Postgres `text` rejects
+ * (SQLSTATE 22021). Strips it from a string, or from every string value of a
+ * row object; anything else (numbers, null, Date) passes through untouched.
+ * Applied where source text enters the importer, so the canonical hash, the
+ * classification and the rows written to Postgres all see the same values.
+ */
+export function semNul<T>(v: T): T {
+  if (typeof v === 'string') return v.replaceAll('\u0000', '') as T;
+  if (v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === 'string' ? semNul(x) : x])) as T;
+  }
+  return v;
+}
+
 async function rows<T>(conn: Connection, query: string, params: unknown[] = []): Promise<T[]> {
   // `query` (text protocol) keeps MySQL FLOATs as their shortest decimal text (38.79, not 38.790000915…).
   const [result] = await conn.query<RowDataPacket[]>(query, params);
-  return result as T[];
+  return (result as Record<string, unknown>[]).map((r) => semNul({ ...r })) as T[];
 }
 
 async function emLotes<T>(ids: number[], fn: (lote: number[]) => Promise<T[]>): Promise<T[]> {
@@ -250,7 +265,8 @@ async function lerOrigem(conn: Connection): Promise<LeituraLegado> {
 }
 
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
-const str = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
+// semNul again: names decoded from the products JSON (escaped NULs) bypass the row boundary.
+const str = (v: unknown): string | null => (v === null || v === undefined ? null : semNul(String(v)));
 /** Trimmed text; blank ⇒ null. */
 const texto = (v: unknown): string | null => {
   const t = str(v)?.trim();
