@@ -149,6 +149,12 @@ const indicesCpf = (sqlText: string, input: { comSaldo?: boolean }) =>
     ? ['legado_beneficiarios_cpf_idx', 'legado_beneficiarios_com_saldo_idx']
     : ['legado_beneficiarios_cpf_idx'];
 
+/** Same for the e-mail index (aperture-2ttnw). */
+const indicesEmail = (sqlText: string, input: { comSaldo?: boolean }) =>
+  /\bLIMIT\b/.test(sqlText) && input.comSaldo
+    ? ['legado_beneficiarios_email_idx', 'legado_beneficiarios_com_saldo_idx']
+    : ['legado_beneficiarios_email_idx'];
+
 const P = (i: number) => PRIMEIRO_PERFIL + i;
 const ULTIMO_QUITADO = P(ESCALA_REAL.perfis - 1);
 
@@ -299,6 +305,42 @@ function cenarios(rotulo: string) {
         expect(ms, JSON.stringify(input)).toBeLessThan(LIMITE_MS);
         expect(maxLoops(planos, BENEFICIARIOS), JSON.stringify(input)).toBeLessThan(10);
       }
+    });
+
+    it(`e-mail search (any case) answers in < ${LIMITE_MS} ms through the e-mail index (aperture-2ttnw)`, async () => {
+      const alvo = P(7);
+      for (const input of [
+        { busca: `mae.${alvo}@example.test`, page: 1, pageSize: 50 },
+        { busca: `MAE.${alvo}@EXAMPLE.TEST`, comSaldo: true, page: 1, pageSize: 50 },
+      ]) {
+        const { resultado, ms, planos } = await medir(() => listarResgates(db, input));
+        expect(ms, JSON.stringify(input)).toBeLessThan(LIMITE_MS);
+        for (const p of planos) expect(p.execMs).toBeLessThan(LIMITE_MS);
+        const comEmail = planos.filter((p) => /lower\(b\.email\)/.test(p.sql));
+        expect(comEmail.length, JSON.stringify(input)).toBe(2);
+        const semIndice = comEmail.filter(
+          (p) => ![...indices([p])].some((x) => indicesEmail(p.sql, input).includes(x)),
+        );
+        expect(semIndice.map((p) => p.sql)).toEqual([]);
+        expect(maxLoops(planos, BENEFICIARIOS), JSON.stringify(input)).toBeLessThan(10);
+        // Exact match: only the target (P(7) may have no saldo, so "com saldo" may be empty).
+        expect(resultado.items.every((i) => i.legacyProfileId === alvo)).toBe(true);
+      }
+      const todos = await listarResgates(db, {
+        busca: `Mae.${alvo}@example.TEST`,
+        page: 1,
+        pageSize: 50,
+      });
+      expect(todos.items.map((i) => i.legacyProfileId)).toEqual([alvo]);
+    });
+
+    it(`detail with gifts answers in < ${LIMITE_MS} ms`, async () => {
+      const { resultado, ms } = await medir(() => detalharResgate(db, P(7)));
+      expect(ms).toBeLessThan(LIMITE_MS);
+      expect(resultado?.email).toBe(`Mae.${P(7)}@Example.test`);
+      expect(resultado?.pagamentos.every((p) => p.presente?.startsWith('Presente sintético'))).toBe(
+        true,
+      );
     });
 
     it(`CPF search (masked or not) answers in < ${LIMITE_MS} ms through the CPF index (aperture-i8x75)`, async () => {

@@ -1,7 +1,9 @@
 /**
  * Resgates 1.0 — importa um snapshot do MySQL legado para o read model no
- * Postgres do Engine (aperture-gjx7j). Idempotente: o mesmo snapshot reimportado
- * não faz nada. Só LÊ o MySQL (transação READ ONLY).
+ * Postgres do Engine (aperture-gjx7j). Idempotente: o mesmo snapshot com as
+ * mesmas regras de classificação não faz nada (se ele não for o ativo, volta a
+ * ser — aperture-2ttnw); regra trocada em classificar.ts ⇒ novo snapshot.
+ * Só LÊ o MySQL (transação READ ONLY).
  *
  * Uso (credenciais só por env, nunca em argumento/arquivo):
  *   LEGADO_MYSQL_URL=mysql://ro_user:…@host:3306/eunenem \

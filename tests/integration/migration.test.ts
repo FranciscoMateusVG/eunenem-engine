@@ -491,6 +491,24 @@ describe('Migration round-trip', () => {
         }>`SELECT count(*)::int AS n FROM pg_indexes WHERE indexname = ${nome}`.execute(db)
       ).rows[0]?.n === 1;
 
+    // 086 legado_* gift / e-mail / aguardando columns (aperture-2ttnw): additive, down drops only them.
+    const temColuna = async (tabela: string, nome: string) =>
+      (await getColumn(db, tabela, nome)) !== undefined;
+    const colunas086: [string, string][] = [
+      ['legado_pagamentos', 'presente'],
+      ['legado_pagamentos', 'presenteador'],
+      ['legado_pagamentos', 'aguardando_contado'],
+      ['legado_beneficiarios', 'email'],
+      ['legado_beneficiarios', 'aguardando_liberacao_cents'],
+      ['legado_beneficiarios', 'aguardando_liberacao_antigo_cents'],
+    ];
+    for (const [t, c] of colunas086) expect(await temColuna(t, c), `${t}.${c}`).toBe(true);
+    expect(await indice('legado_beneficiarios_email_idx')).toBe(true);
+    expect((await migrator.migrateDown()).error).toBeUndefined();
+    for (const [t, c] of colunas086) expect(await temColuna(t, c), `${t}.${c}`).toBe(false);
+    expect(await indice('legado_beneficiarios_email_idx')).toBe(false);
+    expect(await temColuna('legado_beneficiarios', 'documento')).toBe(true);
+
     // 085 legado_beneficiarios CPF search index (aperture-i8x75): additive, down drops only it.
     expect(await indice('legado_beneficiarios_cpf_idx')).toBe(true);
     expect((await migrator.migrateDown()).error).toBeUndefined();
