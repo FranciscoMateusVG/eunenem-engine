@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   detalharResgate,
   listarResgates,
+  ResgateLegadoInvalidoError,
   registrarTransferencia,
 } from '../../apps/eunenem-server/server/legado-resgates/admin.js';
 import type { PagamentoLegado } from '../../apps/eunenem-server/server/legado-resgates/classificar.js';
@@ -68,11 +69,20 @@ function leitura(comPresentes: boolean) {
         paymentStatus: 2,
         criadoEm: ANTIGO,
       }),
+      // Counted by date, but the legacy already paid part of it.
+      pagamentoSintetico({
+        familia: 'antiga',
+        id: 7,
+        profileId: 305,
+        paymentStatus: 2,
+        criadoEm: RECENTE,
+        amountPaid: 5000,
+      }),
     ].map(extra),
-    perfis: [301, 302, 303, 304].map((id) =>
+    perfis: [301, 302, 303, 304, 305].map((id) =>
       perfilSintetico(id, `Perfil ${id}`, comPresentes ? `perfil${id}@example.test` : null),
     ),
-    contas: [301, 302, 303, 304].map(contaSintetica),
+    contas: [301, 302, 303, 304, 305].map(contaSintetica),
   });
 }
 
@@ -161,6 +171,33 @@ describe('reimport with gifts, e-mails and the awaiting-release rule', () => {
       saldoCents: 0,
       aguardandoLiberacaoAntigoCents: 9000,
     });
+  });
+
+  it('a counted payment already partly paid by the legacy is quarantined and cannot be registered', async () => {
+    const d = await detalhe(305);
+    expect(d).toMatchObject({
+      status: 'em_revisao',
+      podeRegistrar: false,
+      saldoCents: 0,
+      aguardandoLiberacaoCents: 0,
+    });
+    expect(d.motivos).toContain('pago_parcial');
+    await expect(
+      registrarTransferencia(
+        rig.db,
+        'operador@example.test',
+        {
+          legacyProfileId: 305,
+          valorCents: 100,
+          dataEfetiva: '2026-12-02',
+          referenciaBancaria: 'PIX-305',
+          motivo: 'PIX manual',
+          idempotencyKey: randomUUID(),
+          versaoEsperada: d.versao,
+        },
+        now,
+      ),
+    ).rejects.toBeInstanceOf(ResgateLegadoInvalidoError);
   });
 
   it('the "com saldo" list picks up profiles whose balance is only awaiting release', async () => {

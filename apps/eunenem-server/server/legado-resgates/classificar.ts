@@ -262,6 +262,8 @@ export function classificarSnapshot(input: {
     if ((contaNoSaldo || pedidos.length > 0) && valoresInconsistentes(p)) {
       motivos.push('valores_inconsistentes');
     }
+    // A counted awaiting-release payment the legacy already paid in part is never re-offered whole.
+    if (aguardandoRecente(p, regraAguardando) && p.amountPaid > 0) motivos.push('pago_parcial');
     if ((p.paymentStatus === 1 || p.paymentStatus === 2) && pedidos.length > 0) {
       motivos.push('item_nao_disponivel_em_pedido');
     }

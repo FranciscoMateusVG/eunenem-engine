@@ -578,6 +578,41 @@ describe('aguardando liberação (status 2) — rule (c), aperture-2ttnw', () =>
     expect(r.beneficiarios.get(1)).toMatchObject({ emRevisao: false, saldoOriginalCents: 0 });
   });
 
+  it.each([
+    'nova',
+    'antiga',
+  ] as const)('a counted %s payment the legacy already paid in part (amount_paid > 0) → review, never counted', (familia) => {
+    const r = classificarSnapshot({
+      pagamentos: [aguardando(1, '2026-06-01 10:00:00', { familia, amountPaid: 5000 })],
+      pedidos: [],
+      vinculos: [],
+    });
+    expect(r.pagamentos[0]).toMatchObject({ classe: 'em_revisao', aguardandoContado: false });
+    expect(r.pagamentos[0]?.motivos).toContain('pago_parcial');
+    expect(r.beneficiarios.get(1)).toMatchObject({
+      emRevisao: true,
+      saldoOriginalCents: 0,
+      aguardandoLiberacaoCents: 0,
+    });
+  });
+
+  it("an old (not counted) payment with amount_paid > 0 keeps today's behavior: shown, no review", () => {
+    const r = classificarSnapshot({
+      pagamentos: [aguardando(1, '2023-06-01 10:00:00', { amountPaid: 5000 })],
+      pedidos: [],
+      vinculos: [],
+    });
+    expect(r.pagamentos[0]).toMatchObject({
+      classe: 'aguardando_liberacao',
+      aguardandoContado: false,
+      motivos: [],
+    });
+    expect(r.beneficiarios.get(1)).toMatchObject({
+      emRevisao: false,
+      aguardandoLiberacaoAntigoCents: 9000,
+    });
+  });
+
   it('a recent aguardando payment inside a request stays under review (not counted)', () => {
     const r = classificarSnapshot({
       pagamentos: [aguardando(1, '2026-06-01 10:00:00')],
