@@ -83,6 +83,7 @@ const DETALHE: DetalheResgateLegado = {
   legacyProfileId: 203,
   nome: 'Carla Dias',
   nomeResponsavel: 'Responsável Dias',
+  email: 'carla@example.test',
   status: 'em_revisao',
   motivos: ['pedido_unknown', 'registrado_excede_saldo'],
   podeRegistrar: false,
@@ -94,6 +95,8 @@ const DETALHE: DetalheResgateLegado = {
   taxaResgateCents: 367,
   saldoOriginalCents: 8633,
   transferidoLegadoCents: 0,
+  aguardandoLiberacaoCents: 4500,
+  aguardandoLiberacaoAntigoCents: 1800,
   registradoCents: 0,
   saldoCents: 8633,
   snapshot,
@@ -119,6 +122,9 @@ const DETALHE: DetalheResgateLegado = {
       classe: 'disponivel_nao_solicitado',
       motivos: [],
       pedidoIds: [],
+      presente: 'Fralda P ×2 + Body',
+      presenteador: 'Vovó Rita',
+      aguardandoContado: false,
     },
     {
       origem: 'nova',
@@ -131,6 +137,39 @@ const DETALHE: DetalheResgateLegado = {
       classe: 'em_revisao',
       motivos: ['pedido_unknown'],
       pedidoIds: [1],
+      presente: null,
+      presenteador: null,
+      aguardandoContado: false,
+    },
+    {
+      origem: 'nova',
+      legacyId: 5,
+      paymentStatus: 2,
+      paymentType: 'pix',
+      criadoEm: '2026-06-01 10:00:00',
+      brutoCents: 5000,
+      liquidoCents: 4500,
+      classe: 'aguardando_liberacao',
+      motivos: [],
+      pedidoIds: [],
+      presente: 'Banheira',
+      presenteador: null,
+      aguardandoContado: true,
+    },
+    {
+      origem: 'antiga',
+      legacyId: 6,
+      paymentStatus: 2,
+      paymentType: 'pix',
+      criadoEm: '2022-06-01 10:00:00',
+      brutoCents: 2000,
+      liquidoCents: 1800,
+      classe: 'aguardando_liberacao',
+      motivos: [],
+      pedidoIds: [],
+      presente: null,
+      presenteador: 'Tio Beto',
+      aguardandoContado: false,
     },
   ],
   pedidos: [
@@ -256,7 +295,7 @@ describe('list', () => {
     onVerDetalhes: noop,
   });
   it('renders search, status filter with server counts, totals, snapshot date and detail links', () => {
-    expect(html).toContain('Buscar (nome, nº do perfil ou CPF)');
+    expect(html).toContain('Buscar (nome, nº do perfil, CPF ou e-mail)');
     expect(html).toContain('Disponível, sem solicitação (1)');
     expect(html).toContain('Solicitado, a pagar (1)');
     expect(html).toMatch(/R\$\s126,33/);
@@ -291,6 +330,21 @@ describe('detail', () => {
     expect(html).toContain('pedido com status “unknown”');
     expect(html).toContain('registrado acima do saldo do snapshot ativo');
     expect(html).toContain('CPF: 00000000003');
+  });
+  it('shows the login e-mail and, per payment, the gift and who gave it (aperture-2ttnw)', () => {
+    expect(html).toContain('E-mail do 1.0: carla@example.test');
+    expect(html).toContain('Presente');
+    expect(html).toContain('Fralda P ×2 + Body');
+    expect(html).toContain('de Vovó Rita');
+    expect(html).toContain('de Tio Beto');
+  });
+  it('separates awaiting release counted in the balance from the old one that is not', () => {
+    expect(html).toContain('Aguardando liberação (no saldo)');
+    expect(html).toMatch(/Aguardando liberação \(no saldo\)<\/dt><dd[^>]*>R\$\s45,00/);
+    expect(html).toContain('Aguardando liberação (antigo, fora do saldo)');
+    expect(html).toMatch(/R\$\s18,00/);
+    expect(html).toContain('Aguardando liberação · entra no saldo');
+    expect(html).toContain('Aguardando liberação (antigo) · não entra no saldo');
   });
 });
 

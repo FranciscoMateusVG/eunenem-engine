@@ -332,12 +332,15 @@ export interface LegadoBaixas {
 export interface LegadoBeneficiarios {
   agencia: string | null;
   agencia_dv: string | null;
+  aguardando_liberacao_antigo_cents: Generated<Int8>;
+  aguardando_liberacao_cents: Generated<Int8>;
   banco_codigo: number | null;
   bruto_cents: Int8;
   conta: string | null;
   conta_dv: string | null;
   documento: string | null;
   em_revisao: boolean;
+  email: string | null;
   fingerprint_financeiro: string;
   legacy_profile_id: number;
   liquido_disponivel_cents: Int8;
@@ -361,6 +364,7 @@ export interface LegadoPagamentoDonos {
 }
 
 export interface LegadoPagamentos {
+  aguardando_contado: Generated<boolean>;
   amount_paid: number;
   bruto_cents: Int8;
   classe: string;
@@ -378,6 +382,8 @@ export interface LegadoPagamentos {
   motivos: Generated<string[]>;
   payment_status: number | null;
   payment_type: string;
+  presente: string | null;
+  presenteador: string | null;
   price: number | null;
   snapshot_id: string;
   stripe_order_id: string | null;

@@ -58,6 +58,19 @@ export const CLASSE_PAGAMENTO: Record<string, string> = {
   estornado: "Estornado",
 };
 
+/**
+ * Payment class label; "aguardando liberação" says whether the import counted it
+ * into the balance (REGRA_AGUARDANDO_LIBERACAO, server-side) or left it out.
+ */
+export function classePagamentoLabel(p: { classe: string; aguardandoContado: boolean }): string {
+  if (p.classe === "aguardando_liberacao") {
+    return p.aguardandoContado
+      ? "Aguardando liberação · entra no saldo"
+      : "Aguardando liberação (antigo) · não entra no saldo";
+  }
+  return CLASSE_PAGAMENTO[p.classe] ?? p.classe;
+}
+
 const MOTIVOS: Record<string, string> = {
   duplicado_entre_familias: "mesmo pagamento nas duas tabelas do 1.0",
   provedor_duplicado: "mesmo ID de provedor em mais de um pagamento",

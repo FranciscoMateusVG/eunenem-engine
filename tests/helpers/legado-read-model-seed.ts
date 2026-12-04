@@ -47,12 +47,17 @@ export function pedidoSintetico(
   };
 }
 
-export function perfilSintetico(id: number, nome: string): PerfilLegado {
+export function perfilSintetico(
+  id: number,
+  nome: string,
+  email: string | null = null,
+): PerfilLegado {
   return {
     id,
     name: nome,
     parent_name: 'Responsável',
     parent_last_name: nome.split(' ').at(-1) ?? null,
+    email,
   };
 }
 

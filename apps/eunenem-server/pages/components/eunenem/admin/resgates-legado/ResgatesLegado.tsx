@@ -4,7 +4,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { formatBRL } from "@/lib/formatBRL";
 import {
-  CLASSE_PAGAMENTO,
+  classePagamentoLabel,
   type DetalheResgateLegado,
   motivoLabel,
   novaChave,
@@ -128,7 +128,7 @@ export function ResgatesLegadoLista(p: ResgatesListaProps) {
       )}
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex min-w-[220px] flex-1 flex-col gap-1 sm:max-w-md">
-          <span className={label}>Buscar (nome, nº do perfil ou CPF)</span>
+          <span className={label}>Buscar (nome, nº do perfil, CPF ou e-mail)</span>
           <input
             id="admin-resgates-legado-busca"
             type="search"
@@ -383,6 +383,7 @@ export function ResgateLegadoDetalhe({ d, acoes }: { d: DetalheResgateLegado; ac
           <StatusResgate status={d.status} />
         </div>
         {d.nomeResponsavel && <p className="text-[13px] text-ink-soft">Responsável: {d.nomeResponsavel}</p>}
+        {d.email && <p className="text-[13px] text-ink-soft">E-mail do 1.0: {d.email}</p>}
         <SnapshotLinha snapshot={d.snapshot} />
         {d.motivos.length > 0 && (
           <ul role="alert" className="list-disc space-y-1 rounded-md border border-amber-400 bg-amber-50 p-3 pl-6 text-[13px] text-amber-900">
@@ -402,6 +403,12 @@ export function ResgateLegadoDetalhe({ d, acoes }: { d: DetalheResgateLegado; ac
         <Valor rotulo="Saldo original" cents={d.saldoOriginalCents} />
         <Valor rotulo="Já registrado aqui" cents={d.registradoCents} />
         <Valor rotulo="Saldo" cents={d.saldoCents} forte />
+        {d.aguardandoLiberacaoCents > 0 && (
+          <Valor rotulo="Aguardando liberação (no saldo)" cents={d.aguardandoLiberacaoCents} />
+        )}
+        {d.aguardandoLiberacaoAntigoCents > 0 && (
+          <Valor rotulo="Aguardando liberação (antigo, fora do saldo)" cents={d.aguardandoLiberacaoAntigoCents} />
+        )}
       </dl>
       {d.transferidoLegadoCents > 0 && (
         <p className="text-[13px] text-ink-soft">
@@ -437,12 +444,13 @@ export function ResgateLegadoDetalhe({ d, acoes }: { d: DetalheResgateLegado; ac
       <section className="space-y-2">
         <h3 className="text-[14px] font-semibold text-ink">Pagamentos (itens)</h3>
         <div className="overflow-x-auto rounded-md border border-line">
-          <table className="w-full min-w-[640px] text-left text-[13px]">
+          <table className="w-full min-w-[760px] text-left text-[13px]">
             <thead className="bg-cream-2/40">
               <tr>
                 <th className={`px-3 py-2 ${label}`}>Origem</th>
                 <th className={`px-3 py-2 ${label}`}>Data</th>
                 <th className={`px-3 py-2 ${label}`}>Tipo</th>
+                <th className={`px-3 py-2 ${label}`}>Presente</th>
                 <th className={`px-3 py-2 ${label}`}>Classe</th>
                 <th className={`px-3 py-2 text-right ${label}`}>Bruto</th>
                 <th className={`px-3 py-2 text-right ${label}`}>Líquido</th>
@@ -458,7 +466,11 @@ export function ResgateLegadoDetalhe({ d, acoes }: { d: DetalheResgateLegado; ac
                   <td className="px-3 py-2">{p.criadoEm ?? "—"}</td>
                   <td className="px-3 py-2">{p.paymentType}</td>
                   <td className="px-3 py-2">
-                    {CLASSE_PAGAMENTO[p.classe] ?? p.classe}
+                    {p.presente ?? "—"}
+                    {p.presenteador && <div className="text-[12px] text-ink-soft">de {p.presenteador}</div>}
+                  </td>
+                  <td className="px-3 py-2">
+                    {classePagamentoLabel(p)}
                     {p.motivos.length > 0 && (
                       <div className="text-[12px] text-amber-900">{p.motivos.map(motivoLabel).join("; ")}</div>
                     )}

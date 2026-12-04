@@ -28,7 +28,13 @@ function leituraBase() {
     pagamentos: [
       pagamentoSintetico({ familia: 'nova', id: 1, profileId: 201 }),
       pagamentoSintetico({ familia: 'nova', id: 2, profileId: 201 }),
-      pagamentoSintetico({ familia: 'antiga', id: 1, profileId: 202 }),
+      pagamentoSintetico({
+        familia: 'antiga',
+        id: 1,
+        profileId: 202,
+        presente: 'Carrinho de passeio',
+        presenteador: 'Tia Joana',
+      }),
       pagamentoSintetico({ familia: 'nova', id: 3, profileId: 203 }),
       pagamentoSintetico({ familia: 'nova', id: 4, profileId: 203 }),
       pagamentoSintetico({ familia: 'nova', id: 5, profileId: 204 }),
@@ -51,8 +57,8 @@ function leituraBase() {
       { familia: 'nova', pedidoId: 2, pagamentoId: 6 },
     ],
     perfis: [
-      perfilSintetico(201, 'Ana Silva'),
-      perfilSintetico(202, 'Bruna Costa'),
+      perfilSintetico(201, 'Ana Silva', 'Ana.Silva@Example.test'),
+      perfilSintetico(202, 'Bruna Costa', 'bruna@example.test'),
       perfilSintetico(203, 'Carla Dias'),
       perfilSintetico(204, 'Dora Lima'),
       perfilSintetico(205, 'Eva Rocha'),
@@ -176,6 +182,48 @@ describe('Resgates 1.0 admin: list + detail', () => {
     // Name and profile-id search keep working.
     expect((await ids('carla')).ids).toEqual([203]);
     expect((await ids('203')).ids).toEqual([203]);
+  });
+
+  it('searches by the login e-mail, exact and case-insensitive (aperture-2ttnw)', async () => {
+    const ids = async (busca: string, extra: { comSaldo?: boolean } = {}) => {
+      const r = await listarResgates(rig.db, { busca, ...extra, page: 1, pageSize: 50 });
+      return { ids: r.items.map((i) => i.legacyProfileId), total: r.totalCount };
+    };
+    expect(await ids('ana.silva@example.test')).toEqual({ ids: [201], total: 1 });
+    expect(await ids(' ANA.SILVA@EXAMPLE.TEST ', { comSaldo: true })).toEqual({
+      ids: [201],
+      total: 1,
+    });
+    expect(await ids('Bruna@Example.Test')).toEqual({ ids: [202], total: 1 });
+    // Exact: a fragment or a LIKE wildcard finds nobody.
+    expect(await ids('ana.silva@example')).toEqual({ ids: [], total: 0 });
+    expect(await ids('%@example.test')).toEqual({ ids: [], total: 0 });
+    expect(await ids('ninguem@example.test')).toEqual({ ids: [], total: 0 });
+    // The list itself never carries the e-mail.
+    const page = await listarResgates(rig.db, {
+      busca: 'bruna@example.test',
+      page: 1,
+      pageSize: 50,
+    });
+    expect(JSON.stringify(page)).not.toMatch(/@/);
+  });
+
+  it('detail shows the login e-mail and, per payment, the gift and who gave it', async () => {
+    const d = await detalhe(202);
+    expect(d.email).toBe('bruna@example.test');
+    expect(d.pagamentos).toEqual([
+      expect.objectContaining({
+        legacyId: 1,
+        presente: 'Carrinho de passeio',
+        presenteador: 'Tia Joana',
+        aguardandoContado: false,
+      }),
+    ]);
+    const semDados = await detalhe(203);
+    expect(semDados.email).toBeNull();
+    expect(semDados.pagamentos.every((p) => p.presente === null && p.presenteador === null)).toBe(
+      true,
+    );
   });
 
   it('detail shows origin, items, gross/fees/net, bank data and snapshot date', async () => {
