@@ -44,7 +44,9 @@ export function leituraEscalaReal(): LeituraLegado {
   for (let i = 0; i < ESCALA_REAL.perfis; i++) {
     const profileId = PRIMEIRO_PERFIL + i;
     const p = papel(i);
-    perfis.push(perfilSintetico(profileId, `Bebê ${profileId} Sintético`));
+    perfis.push(
+      perfilSintetico(profileId, `Bebê ${profileId} Sintético`, `Mae.${profileId}@Example.test`),
+    );
     if (i % 3 !== 0) contas.push(contaSintetica(profileId));
     const ids = Array.from({ length: ESCALA_REAL.pagamentosPorPerfil }, (_, j) => {
       const id = pagamentos.length + 1;
@@ -54,6 +56,8 @@ export function leituraEscalaReal(): LeituraLegado {
           id,
           profileId,
           criadoEm: `20${18 + (j % 7)}-0${1 + (j % 9)}-1${j % 10} 10:00:00`,
+          presente: `Presente sintético ${j}`,
+          presenteador: `Convidado ${id}`,
           ...(p === 'em_revisao' && j === 0 ? { paymentStatus: 3 } : {}),
         }),
       );

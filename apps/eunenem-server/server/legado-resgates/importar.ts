@@ -3,11 +3,13 @@
  *
  * Fluxo:
  *   1. MySQL: transação READ ONLY com CONSISTENT SNAPSHOT; lê as duas famílias,
- *      profiles e bank_accounts das beneficiárias, e os agregados de origem
- *      (COUNT/SUM) na MESMA visão.
+ *      profiles (+ e-mail de login via persons → users) e bank_accounts das
+ *      beneficiárias, os nomes dos itens presenteados (products), e os
+ *      agregados de origem (COUNT/SUM) na MESMA visão.
  *   2. Confere linhas lidas × COUNT da origem; classifica (classificar.ts).
- *   3. Manifesto = só agregados (sem PII); sha256 das linhas canônicas é a
- *      chave de idempotência: mesmo snapshot ⇒ no-op.
+ *   3. Manifesto = só agregados (sem PII); sha256 das linhas canônicas + das
+ *      regras de classificação é a chave de idempotência: mesmo snapshot com
+ *      as mesmas regras ⇒ no-op; regra trocada ⇒ reclassifica.
  *   4. Postgres: uma transação, advisory lock, insere tudo, cria as linhas de
  *      trava `legado_saldos` (ON CONFLICT DO NOTHING), audita, e só comita
  *      se a paridade PG × manifesto bater.
@@ -21,8 +23,11 @@ import type { Database } from '../../../../src/adapters/database.js';
 import {
   chavesIdentidade,
   classificarSnapshot,
+  DEDUZIR_TAXA_RESGATE_NAO_SOLICITADO,
   type PagamentoLegado,
   type PedidoLegado,
+  REGRA_AGUARDANDO_LIBERACAO,
+  type RegraAguardandoLiberacao,
   type SnapshotClassificado,
   type VinculoLegado,
 } from './classificar.js';
@@ -46,8 +51,17 @@ export interface Manifesto {
   readonly somasOrigem: Record<string, number>;
   readonly classesPagamento: Record<string, { n: number; bruto: number; liquido: number }>;
   readonly classesPedido: Record<string, { n: number; liquido: number }>;
-  readonly beneficiarios: { n: number; emRevisao: number; semContaBancaria: number; saldoOriginal: number };
+  readonly beneficiarios: {
+    n: number;
+    emRevisao: number;
+    semContaBancaria: number;
+    saldoOriginal: number;
+    comEmail: number;
+    aguardandoLiberacao: number;
+    aguardandoLiberacaoAntigo: number;
+  };
   readonly pagamentosSemProfile: number;
+  readonly pagamentosAguardandoContados: number;
 }
 
 export interface PerfilLegado {
@@ -55,6 +69,8 @@ export interface PerfilLegado {
   name: string | null;
   parent_name: string | null;
   parent_last_name: string | null;
+  /** Login e-mail (`users.username`). PII: admin search/detail only. */
+  email?: string | null;
 }
 export interface ContaBancariaLegado {
   profile_id: number;
@@ -70,10 +86,25 @@ export interface ContaBancariaLegado {
 
 const DT = (col: string, alias: string) => `DATE_FORMAT(${col}, '%Y-%m-%d %H:%i:%s') AS ${alias}`;
 
+/**
+ * Legacy MySQL text can hold NUL (0x00), which Postgres `text` rejects
+ * (SQLSTATE 22021). Strips it from a string, or from every string value of a
+ * row object; anything else (numbers, null, Date) passes through untouched.
+ * Applied where source text enters the importer, so the canonical hash, the
+ * classification and the rows written to Postgres all see the same values.
+ */
+export function semNul<T>(v: T): T {
+  if (typeof v === 'string') return v.replaceAll('\u0000', '') as T;
+  if (v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === 'string' ? semNul(x) : x])) as T;
+  }
+  return v;
+}
+
 async function rows<T>(conn: Connection, query: string, params: unknown[] = []): Promise<T[]> {
   // `query` (text protocol) keeps MySQL FLOATs as their shortest decimal text (38.79, not 38.790000915…).
   const [result] = await conn.query<RowDataPacket[]>(query, params);
-  return result as T[];
+  return (result as Record<string, unknown>[]).map((r) => semNul({ ...r })) as T[];
 }
 
 async function emLotes<T>(ids: number[], fn: (lote: number[]) => Promise<T[]>): Promise<T[]> {
@@ -101,14 +132,15 @@ async function lerOrigem(conn: Connection): Promise<LeituraLegado> {
       `SELECT id, profiles_id AS profile_id, pagseguro_status AS payment_status, payment_type, price, eunenem_fee,
         pagseguro_price AS credit_card_fixed_fee, pagseguro_tax AS credit_card_variable_fee, expectedLiquidPayment,
         paid_amount AS amount_paid, payment_fixed_cost AS gateway_fixed_fee, payment_variable_cost AS gateway_variable_fee,
-        stripe_order_id, ${DT('date_created', 'criado_em')}
+        stripe_order_id, ${DT('date_created', 'criado_em')}, name AS presenteador, products AS produtos,
+        wishlists_id, list_product_id
        FROM wishlist_payments ORDER BY id`,
     );
     const novos = await rows<Record<string, unknown>>(
       conn,
       `SELECT id, profile_id, payment_status, payment_type, price, eunenem_fee, credit_card_fixed_fee,
         credit_card_variable_fee, expectedLiquidPayment, amount_paid, gateway_fixed_fee, gateway_variable_fee,
-        stripe_order_id, withdraw_id, ${DT('date_created', 'criado_em')}
+        stripe_order_id, withdraw_id, ${DT('date_created', 'criado_em')}, name AS presenteador, products AS produtos
        FROM new_wishlist_payments ORDER BY id`,
     );
     const pedidosAntigos = await rows<Record<string, unknown>>(
@@ -144,9 +176,27 @@ async function lerOrigem(conn: Connection): Promise<LeituraLegado> {
     );
     if (!contagem) throw new Error('Contagem da origem vazia.');
 
+    // Old-family gifts point at `products` directly (wishlists_id) or through list_products.
+    const listProductIds = idsDe(antigos, 'list_product_id');
+    const listProducts = await emLotes(listProductIds, (lote) =>
+      rows<{ id: number; product_id: number }>(conn, 'SELECT id, product_id FROM list_products WHERE id IN (?) ORDER BY id', [lote]),
+    );
+    const produtoDaLista = new Map(listProducts.map((l) => [Number(l.id), Number(l.product_id)]));
+    const productIds = [
+      ...new Set([...idsDe(antigos, 'wishlists_id'), ...produtoDaLista.values()]),
+    ].sort((a, b) => a - b);
+    const produtos = await emLotes(productIds, (lote) =>
+      rows<{ id: number; what: string | null }>(conn, 'SELECT id, what FROM products WHERE id IN (?) ORDER BY id', [lote]),
+    );
+    const nomeProduto = new Map(produtos.map((p) => [Number(p.id), p.what]));
+    const produtoAntigo = (r: Record<string, unknown>): string | null => {
+      const id = num(r.wishlists_id) ?? produtoDaLista.get(Number(r.list_product_id)) ?? null;
+      return id === null ? null : (nomeProduto.get(id) ?? null);
+    };
+
     const pagamentos: PagamentoLegado[] = [
-      ...antigos.map((r) => toPagamento('antiga', r)),
-      ...novos.map((r) => toPagamento('nova', r)),
+      ...antigos.map((r) => toPagamento('antiga', r, produtoAntigo(r))),
+      ...novos.map((r) => toPagamento('nova', r, null)),
     ];
     const pedidos: PedidoLegado[] = [
       ...pedidosAntigos.map((r) => toPedido('antiga', r)),
@@ -166,8 +216,14 @@ async function lerOrigem(conn: Connection): Promise<LeituraLegado> {
       ]),
     ].sort((a, b) => a - b);
     const perfis = await emLotes(profileIds, (lote) =>
-      rows<PerfilLegado>(conn, 'SELECT id, name, parent_name, parent_last_name FROM profiles WHERE id IN (?) ORDER BY id', [lote]),
-    );
+      rows<PerfilLegado>(
+        conn,
+        `SELECT p.id, p.name, p.parent_name, p.parent_last_name, u.username AS email
+         FROM profiles p LEFT JOIN persons pe ON pe.id = p.persons_id LEFT JOIN users u ON u.id = pe.users_id
+         WHERE p.id IN (?) ORDER BY p.id`,
+        [lote],
+      ),
+    ).then((ps) => ps.map((p) => ({ ...p, email: texto(p.email) })));
     const contas = await emLotes(profileIds, (lote) =>
       rows<ContaBancariaLegado>(
         conn,
@@ -209,9 +265,42 @@ async function lerOrigem(conn: Connection): Promise<LeituraLegado> {
 }
 
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
-const str = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
+// semNul again: names decoded from the products JSON (escaped NULs) bypass the row boundary.
+const str = (v: unknown): string | null => (v === null || v === undefined ? null : semNul(String(v)));
+/** Trimmed text; blank ⇒ null. */
+const texto = (v: unknown): string | null => {
+  const t = str(v)?.trim();
+  return t ? t : null;
+};
+const idsDe = (rs: Record<string, unknown>[], col: string) =>
+  [...new Set(rs.flatMap((r) => (r[col] === null || r[col] === undefined ? [] : [Number(r[col])])))].sort((a, b) => a - b);
 
-function toPagamento(familia: 'antiga' | 'nova', r: Record<string, unknown>): PagamentoLegado {
+/**
+ * Gift label from the payment's `products` JSON ([{ name, quantity }], as the
+ * legacy checkout wrote it), else the old family's product (`products.what`).
+ * Multiple items are joined with " + "; quantity > 1 is shown as "×N".
+ */
+export function descreverPresente(produtosJson: unknown, produtoFallback: string | null): string | null {
+  let itens: unknown = produtosJson;
+  if (typeof itens === 'string') {
+    try {
+      itens = JSON.parse(itens);
+    } catch {
+      itens = null;
+    }
+  }
+  const nomes = Array.isArray(itens)
+    ? itens.flatMap((i) => {
+        const nome = texto((i as { name?: unknown } | null)?.name);
+        if (!nome) return [];
+        const qtd = Number((i as { quantity?: unknown }).quantity);
+        return [Number.isInteger(qtd) && qtd > 1 ? `${nome} ×${qtd}` : nome];
+      })
+    : [];
+  return nomes.length > 0 ? nomes.join(' + ') : texto(produtoFallback);
+}
+
+function toPagamento(familia: 'antiga' | 'nova', r: Record<string, unknown>, produto: string | null): PagamentoLegado {
   return {
     familia,
     id: Number(r.id),
@@ -228,6 +317,8 @@ function toPagamento(familia: 'antiga' | 'nova', r: Record<string, unknown>): Pa
     gatewayVariableFee: Number(r.gateway_variable_fee),
     stripeOrderId: str(r.stripe_order_id),
     criadoEm: str(r.criado_em),
+    presente: descreverPresente(r.produtos, produto),
+    presenteador: texto(r.presenteador),
   };
 }
 
@@ -245,7 +336,12 @@ function toPedido(familia: 'antiga' | 'nova', r: Record<string, unknown>): Pedid
   };
 }
 
-function montarManifesto(leitura: LeituraLegado, c: SnapshotClassificado, contas: Map<number, ContaBancariaLegado>): Manifesto {
+function montarManifesto(
+  leitura: LeituraLegado,
+  c: SnapshotClassificado,
+  contas: Map<number, ContaBancariaLegado>,
+  perfis: Map<number, PerfilLegado>,
+): Manifesto {
   const classesPagamento: Manifesto['classesPagamento'] = {};
   for (const p of c.pagamentos) {
     const k = `${p.familia}:${p.classe}`;
@@ -270,8 +366,12 @@ function montarManifesto(leitura: LeituraLegado, c: SnapshotClassificado, contas
       emRevisao: bens.filter((b) => b.emRevisao).length,
       semContaBancaria: bens.filter((b) => !contas.has(b.profileId)).length,
       saldoOriginal: bens.reduce((acc, b) => acc + b.saldoOriginalCents, 0),
+      comEmail: bens.filter((b) => texto(perfis.get(b.profileId)?.email) !== null).length,
+      aguardandoLiberacao: bens.reduce((acc, b) => acc + b.aguardandoLiberacaoCents, 0),
+      aguardandoLiberacaoAntigo: bens.reduce((acc, b) => acc + b.aguardandoLiberacaoAntigoCents, 0),
     },
     pagamentosSemProfile: c.pagamentos.filter((p) => p.profileId === null).length,
+    pagamentosAguardandoContados: c.pagamentos.filter((p) => p.aguardandoContado).length,
   };
 }
 
@@ -279,32 +379,37 @@ function ordenar<T>(o: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-function hashCanonico(leitura: LeituraLegado): string {
+/** Source rows + the classification rules: a rule change must reclassify, never no-op. */
+function hashCanonico(leitura: LeituraLegado, regras: object): string {
   const h = createHash('sha256');
-  for (const parte of [leitura.pagamentos, leitura.pedidos, leitura.vinculos, leitura.perfis, leitura.contas]) {
+  for (const parte of [leitura.pagamentos, leitura.pedidos, leitura.vinculos, leitura.perfis, leitura.contas, regras]) {
     h.update(JSON.stringify(parte));
     h.update('\n');
   }
   return h.digest('hex');
 }
 
-export async function importarSnapshotLegado(
-  db: Database,
-  conn: Connection,
-  opts: { origem: string; snapshotTomadoEm: Date; ator: string },
-): Promise<ResultadoImport> {
+export interface OpcoesImport {
+  origem: string;
+  snapshotTomadoEm: Date;
+  ator: string;
+  /** Defaults to `REGRA_AGUARDANDO_LIBERACAO`; tests override it to prove a rule flip reclassifies. */
+  regraAguardando?: RegraAguardandoLiberacao;
+}
+
+export async function importarSnapshotLegado(db: Database, conn: Connection, opts: OpcoesImport): Promise<ResultadoImport> {
   return gravarSnapshotLegado(db, await lerOrigem(conn), opts);
 }
 
 /** Classifies an already-read source and writes it to Postgres (idempotent, parity-checked). */
-export async function gravarSnapshotLegado(
-  db: Database,
-  leitura: LeituraLegado,
-  opts: { origem: string; snapshotTomadoEm: Date; ator: string },
-): Promise<ResultadoImport> {
+export async function gravarSnapshotLegado(db: Database, leitura: LeituraLegado, opts: OpcoesImport): Promise<ResultadoImport> {
   const contas = new Map(leitura.contas.map((c) => [Number(c.profile_id), c]));
   const perfis = new Map(leitura.perfis.map((p) => [Number(p.id), p]));
-  const sha = hashCanonico(leitura);
+  const regraAguardando = opts.regraAguardando ?? REGRA_AGUARDANDO_LIBERACAO;
+  const sha = hashCanonico(leitura, {
+    regraAguardando,
+    deduzirTaxaResgateNaoSolicitado: DEDUZIR_TAXA_RESGATE_NAO_SOLICITADO,
+  });
 
   return db.transaction().execute(async (tx) => {
     await sql`SELECT pg_advisory_xact_lock(hashtext('legado_resgates_import'))`.execute(tx);
@@ -314,6 +419,34 @@ export async function gravarSnapshotLegado(
       .where('manifest_sha256', '=', sha)
       .executeTakeFirst();
     if (existente) {
+      const ativo = await tx
+        .selectFrom('legado_snapshots')
+        .select('id')
+        .orderBy('importado_em', 'desc')
+        .orderBy('id', 'desc')
+        .executeTakeFirst();
+      if (ativo?.id !== existente.id) {
+        // Same rows + rules as an older snapshot (e.g. a rule flipped and flipped back):
+        // make it the active one again instead of silently keeping the other.
+        await tx
+          .updateTable('legado_saldos')
+          .set((eb) => ({ versao: eb('versao', '+', 1) }))
+          .execute();
+        await tx
+          .updateTable('legado_snapshots')
+          .set({ importado_em: sql<Date>`greatest(now(), (SELECT max(importado_em) FROM legado_snapshots) + interval '1 microsecond')` })
+          .where('id', '=', existente.id)
+          .execute();
+        await tx
+          .insertInto('legado_auditoria')
+          .values({
+            ator: opts.ator,
+            acao: 'reativar_snapshot',
+            snapshot_id: existente.id,
+            detalhes: JSON.stringify({ origem: opts.origem, manifestSha256: sha, anteriorAtivo: ativo?.id ?? null }),
+          })
+          .execute();
+      }
       return { snapshotId: existente.id, jaImportado: true, manifest: existente.manifest as unknown as Manifesto };
     }
 
@@ -336,8 +469,8 @@ export async function gravarSnapshotLegado(
         .execute();
       for (const r of rows) donosAnteriores.set(r.chave, r.legacy_profile_id);
     }
-    const classificado = classificarSnapshot({ ...leitura, donosAnteriores });
-    const manifest = montarManifesto(leitura, classificado, contas);
+    const classificado = classificarSnapshot({ ...leitura, donosAnteriores, regraAguardando });
+    const manifest = montarManifesto(leitura, classificado, contas, perfis);
 
     const snapshotId = randomUUID();
     await tx
@@ -377,6 +510,9 @@ export async function gravarSnapshotLegado(
             liquido_cents: p.liquidoCents,
             classe: p.classe,
             motivos: [...p.motivos],
+            presente: p.presente ?? null,
+            presenteador: p.presenteador ?? null,
+            aguardando_contado: p.aguardandoContado,
           })),
         )
         .execute();
@@ -430,6 +566,7 @@ export async function gravarSnapshotLegado(
               legacy_profile_id: b.profileId,
               nome: perfil?.name ?? null,
               nome_responsavel: responsavel || null,
+              email: texto(perfil?.email),
               tem_conta_bancaria: conta !== undefined,
               banco_codigo: conta ? Number(conta.bank_code) : null,
               agencia: conta?.agencia ?? null,
@@ -445,6 +582,8 @@ export async function gravarSnapshotLegado(
               taxa_resgate_cents: b.taxaResgateCents,
               saldo_original_cents: b.saldoOriginalCents,
               transferido_legado_cents: b.transferidoLegadoCents,
+              aguardando_liberacao_cents: b.aguardandoLiberacaoCents,
+              aguardando_liberacao_antigo_cents: b.aguardandoLiberacaoAntigoCents,
               em_revisao: b.emRevisao,
               motivos: [...b.motivos],
               fingerprint_financeiro: b.fingerprintFinanceiro,
@@ -545,9 +684,23 @@ export async function verificarParidade(db: Database, snapshotId: string, manife
     eq(`pedidos ${k} liquido`, m.liquido, Number(r?.liquido ?? 0));
   }
   const [b] = (
-    await sql<{ n: string; em_revisao: string; sem_conta: string; saldo: string }>`
+    await sql<{
+      n: string;
+      em_revisao: string;
+      sem_conta: string;
+      saldo: string;
+      com_email: string;
+      aguardando: string;
+      aguardando_antigo: string;
+      pagamentos_aguardando_contados: string;
+    }>`
     SELECT count(*)::text AS n, count(*) FILTER (WHERE em_revisao)::text AS em_revisao,
-      count(*) FILTER (WHERE NOT tem_conta_bancaria)::text AS sem_conta, coalesce(sum(saldo_original_cents), 0)::text AS saldo
+      count(*) FILTER (WHERE NOT tem_conta_bancaria)::text AS sem_conta, coalesce(sum(saldo_original_cents), 0)::text AS saldo,
+      count(*) FILTER (WHERE email IS NOT NULL)::text AS com_email,
+      coalesce(sum(aguardando_liberacao_cents), 0)::text AS aguardando,
+      coalesce(sum(aguardando_liberacao_antigo_cents), 0)::text AS aguardando_antigo,
+      (SELECT count(*) FROM legado_pagamentos WHERE snapshot_id = ${snapshotId} AND aguardando_contado)::text
+        AS pagamentos_aguardando_contados
     FROM legado_beneficiarios WHERE snapshot_id = ${snapshotId}
   `.execute(db)
   ).rows;
@@ -555,5 +708,9 @@ export async function verificarParidade(db: Database, snapshotId: string, manife
   eq('beneficiarios emRevisao', manifest.beneficiarios.emRevisao, Number(b?.em_revisao));
   eq('beneficiarios semContaBancaria', manifest.beneficiarios.semContaBancaria, Number(b?.sem_conta));
   eq('beneficiarios saldoOriginal', manifest.beneficiarios.saldoOriginal, Number(b?.saldo));
+  eq('beneficiarios comEmail', manifest.beneficiarios.comEmail, Number(b?.com_email));
+  eq('beneficiarios aguardandoLiberacao', manifest.beneficiarios.aguardandoLiberacao, Number(b?.aguardando));
+  eq('beneficiarios aguardandoLiberacaoAntigo', manifest.beneficiarios.aguardandoLiberacaoAntigo, Number(b?.aguardando_antigo));
+  eq('pagamentosAguardandoContados', manifest.pagamentosAguardandoContados, Number(b?.pagamentos_aguardando_contados));
   if (div.length > 0) throw new ParidadeImportError(div);
 }

@@ -71,6 +71,8 @@ interface LinhaSaldo {
   taxa_resgate_cents: string;
   saldo_original_cents: string;
   transferido_legado_cents: string;
+  aguardando_liberacao_cents: string;
+  aguardando_liberacao_antigo_cents: string;
   registrado_cents: string;
   saldo_cents: string;
   status: StatusResgateLegado;
@@ -85,6 +87,8 @@ interface EscopoSaldos {
   readonly legacyProfileId?: number;
   /** Only the active snapshot's rows whose bank-account document is this CPF (11 digits). */
   readonly cpf?: string;
+  /** Only the active snapshot's rows whose login e-mail is this one (already lower-cased). */
+  readonly email?: string;
 }
 
 /**
@@ -102,6 +106,15 @@ const documentoDigitos = (alias: string) => sql.raw(`regexp_replace(${alias}.doc
 export function cpfDaBusca(busca: string): string | null {
   const b = busca.trim();
   return /^\d{3}\.?\d{3}\.?\d{3}-?\d{2}$/.test(b) ? b.replace(/\D/g, '') : null;
+}
+
+/**
+ * A search containing "@" is an e-mail: exact, case-insensitive match on the
+ * legacy login e-mail (aperture-2ttnw), through `legado_beneficiarios_email_idx`.
+ */
+export function emailDaBusca(busca: string): string | null {
+  const b = busca.trim().toLowerCase();
+  return b.includes('@') ? b : null;
 }
 
 /**
@@ -135,16 +148,18 @@ function saldosCte(snapshotId: string, escopo: EscopoSaldos = {}) {
     ), linhas AS (
       SELECT b.legacy_profile_id, true AS presente, b.nome, b.nome_responsavel, b.tem_conta_bancaria,
         b.bruto_cents, b.liquido_solicitado_cents, b.liquido_disponivel_cents, b.taxa_resgate_cents,
-        b.saldo_original_cents, b.transferido_legado_cents, b.em_revisao, b.motivos
+        b.saldo_original_cents, b.transferido_legado_cents, b.aguardando_liberacao_cents,
+        b.aguardando_liberacao_antigo_cents, b.em_revisao, b.motivos
       FROM legado_beneficiarios b
       WHERE b.snapshot_id = ${snapshotId} AND ${doPerfil('b.legacy_profile_id')}
         AND ${escopo.comSaldo ? sql`b.saldo_original_cents > 0` : sql`true`}
         AND ${escopo.cpf === undefined ? sql`true` : sql`${documentoDigitos('b')} = ${escopo.cpf}`}
+        AND ${escopo.email === undefined ? sql`true` : sql`lower(b.email) = ${escopo.email}`}
       UNION ALL
-      SELECT reg.legacy_profile_id, false, NULL, NULL, false, 0, 0, 0, 0, 0, 0, true, '{}'
+      SELECT reg.legacy_profile_id, false, NULL, NULL, false, 0, 0, 0, 0, 0, 0, 0, 0, true, '{}'
       FROM reg
-      -- Absent from the active snapshot ⇒ no bank account there to match a CPF.
-      WHERE ${escopo.comSaldo || escopo.cpf !== undefined ? sql`false` : sql`true`}
+      -- Absent from the active snapshot ⇒ no bank account / e-mail there to match.
+      WHERE ${escopo.comSaldo || escopo.cpf !== undefined || escopo.email !== undefined ? sql`false` : sql`true`}
         AND NOT EXISTS (
           SELECT 1 FROM legado_beneficiarios b WHERE b.snapshot_id = ${snapshotId} AND b.legacy_profile_id = reg.legacy_profile_id
         )
@@ -152,7 +167,8 @@ function saldosCte(snapshotId: string, escopo: EscopoSaldos = {}) {
       SELECT l.legacy_profile_id, s.versao, l.presente,
         coalesce(l.nome, ultimo.nome) AS nome, coalesce(l.nome_responsavel, ultimo.nome_responsavel) AS nome_responsavel,
         l.tem_conta_bancaria, l.bruto_cents, l.liquido_solicitado_cents, l.liquido_disponivel_cents, l.taxa_resgate_cents,
-        l.saldo_original_cents, l.transferido_legado_cents, l.em_revisao, l.motivos,
+        l.saldo_original_cents, l.transferido_legado_cents, l.aguardando_liberacao_cents,
+        l.aguardando_liberacao_antigo_cents, l.em_revisao, l.motivos,
         coalesce(reg.registrado, 0) AS registrado,
         des.legacy_profile_id IS NOT NULL AS desatualizado
       FROM linhas l
@@ -188,7 +204,7 @@ function saldosCte(snapshotId: string, escopo: EscopoSaldos = {}) {
 const SELECT_SALDO = sql`
   legacy_profile_id, nome, nome_responsavel, tem_conta_bancaria, bruto_cents::text, liquido_solicitado_cents::text,
   liquido_disponivel_cents::text, taxa_resgate_cents::text, saldo_original_cents::text, transferido_legado_cents::text,
-  registrado::text AS registrado_cents, saldo_cents::text, status, motivos_efetivos AS motivos, versao
+  aguardando_liberacao_cents::text, aguardando_liberacao_antigo_cents::text, registrado::text AS registrado_cents, saldo_cents::text, status, motivos_efetivos AS motivos, versao
 `;
 
 export interface ItemListaResgate {
@@ -236,8 +252,9 @@ export async function listarResgates(
     };
   }
   const busca = input.busca?.trim() ?? '';
-  // Never log or trace `cpf`: it only goes to Postgres as a bound parameter.
+  // Never log or trace `cpf` / `email`: they only go to Postgres as bound parameters.
   const cpf = cpfDaBusca(busca);
+  const email = cpf === null ? emailDaBusca(busca) : null;
   const id = /^\d{1,9}$/.test(busca) ? Number(busca) : null;
   const like = `%${busca.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
   const filtroBusca =
@@ -248,12 +265,21 @@ export async function listarResgates(
             SELECT b.legacy_profile_id FROM legado_beneficiarios b
             WHERE b.snapshot_id = ${snapshot.id} AND ${documentoDigitos('b')} = ${cpf}
           )`
-        : sql`(legacy_profile_id = ${id} OR nome ILIKE ${like} OR nome_responsavel ILIKE ${like})`;
+        : email !== null
+          ? sql`legacy_profile_id IN (
+              SELECT b.legacy_profile_id FROM legado_beneficiarios b
+              WHERE b.snapshot_id = ${snapshot.id} AND lower(b.email) = ${email}
+            )`
+          : sql`(legacy_profile_id = ${id} OR nome ILIKE ${like} OR nome_responsavel ILIKE ${like})`;
   const filtroStatus = input.status ? sql`status = ${input.status}` : sql`true`;
   const filtroSaldo = input.comSaldo ? sql`saldo_cents > 0` : sql`true`;
 
   const pagina = await sql<LinhaSaldo>`
-    ${saldosCte(snapshot.id, { comSaldo: input.comSaldo, ...(cpf === null ? {} : { cpf }) })}
+    ${saldosCte(snapshot.id, {
+      comSaldo: input.comSaldo,
+      ...(cpf === null ? {} : { cpf }),
+      ...(email === null ? {} : { email }),
+    })}
     SELECT ${SELECT_SALDO} FROM saldos WHERE ${filtroBusca} AND ${filtroStatus} AND ${filtroSaldo}
     ORDER BY legacy_profile_id LIMIT ${input.pageSize} OFFSET ${(input.page - 1) * input.pageSize}
   `.execute(db);
@@ -316,6 +342,8 @@ export interface DetalheResgate {
   readonly legacyProfileId: number;
   readonly nome: string | null;
   readonly nomeResponsavel: string | null;
+  /** Legacy login e-mail (PII: admin detail only). */
+  readonly email: string | null;
   readonly status: StatusResgateLegado;
   readonly motivos: string[];
   readonly podeRegistrar: boolean;
@@ -327,6 +355,10 @@ export interface DetalheResgate {
   readonly taxaResgateCents: number;
   readonly saldoOriginalCents: number;
   readonly transferidoLegadoCents: number;
+  /** Awaiting release counted into `saldoOriginalCents` (REGRA_AGUARDANDO_LIBERACAO at import). */
+  readonly aguardandoLiberacaoCents: number;
+  /** Awaiting release shown but NOT counted ("antigo"). */
+  readonly aguardandoLiberacaoAntigoCents: number;
   readonly registradoCents: number;
   readonly saldoCents: number;
   readonly snapshot: SnapshotAtivo;
@@ -351,6 +383,10 @@ export interface DetalheResgate {
     classe: string;
     motivos: string[];
     pedidoIds: number[];
+    /** Gift item(s) and giver's name from the legacy payment (PII: admin detail only). */
+    presente: string | null;
+    presenteador: string | null;
+    aguardandoContado: boolean;
   }[];
   readonly pedidos: {
     origem: 'antiga' | 'nova';
@@ -384,13 +420,23 @@ export async function detalharResgate(db: Database, legacyProfileId: number): Pr
   const s = await carregarSaldo(db, snapshot.id, legacyProfileId);
   if (!s) return null;
 
-  const [conta, pagamentos, pedidos, historico] = await Promise.all([
+  const [beneficiario, pagamentos, pedidos, historico] = await Promise.all([
     db
       .selectFrom('legado_beneficiarios')
-      .select(['banco_codigo', 'agencia', 'agencia_dv', 'conta', 'conta_dv', 'tipo_conta', 'titular', 'documento'])
+      .select([
+        'tem_conta_bancaria',
+        'banco_codigo',
+        'agencia',
+        'agencia_dv',
+        'conta',
+        'conta_dv',
+        'tipo_conta',
+        'titular',
+        'documento',
+        'email',
+      ])
       .where('snapshot_id', '=', snapshot.id)
       .where('legacy_profile_id', '=', legacyProfileId)
-      .where('tem_conta_bancaria', '=', true)
       .executeTakeFirst(),
     sql<{
       familia: 'antiga' | 'nova';
@@ -403,14 +449,18 @@ export async function detalharResgate(db: Database, legacyProfileId: number): Pr
       classe: string;
       motivos: string[];
       pedido_ids: number[];
+      presente: string | null;
+      presenteador: string | null;
+      aguardando_contado: boolean;
     }>`
       SELECT p.familia, p.legacy_id, p.payment_status, p.payment_type, to_char(p.criado_em, 'YYYY-MM-DD HH24:MI:SS') AS criado_em,
-        p.bruto_cents::text, p.liquido_cents::text, p.classe, p.motivos,
+        p.bruto_cents::text, p.liquido_cents::text, p.classe, p.motivos, p.presente, p.presenteador, p.aguardando_contado,
         coalesce(array_agg(DISTINCT i.pedido_legacy_id) FILTER (WHERE i.pedido_legacy_id IS NOT NULL), '{}') AS pedido_ids
       FROM legado_pagamentos p
       LEFT JOIN legado_pedido_itens i ON i.snapshot_id = p.snapshot_id AND i.familia = p.familia AND i.pagamento_legacy_id = p.legacy_id
       WHERE p.snapshot_id = ${snapshot.id} AND p.legacy_profile_id = ${legacyProfileId}
-      GROUP BY p.familia, p.legacy_id, p.payment_status, p.payment_type, p.criado_em, p.bruto_cents, p.liquido_cents, p.classe, p.motivos
+      GROUP BY p.familia, p.legacy_id, p.payment_status, p.payment_type, p.criado_em, p.bruto_cents, p.liquido_cents, p.classe, p.motivos,
+        p.presente, p.presenteador, p.aguardando_contado
       ORDER BY p.criado_em NULLS LAST, p.familia, p.legacy_id
     `.execute(db),
     sql<{
@@ -452,10 +502,12 @@ export async function detalharResgate(db: Database, legacyProfileId: number): Pr
 
   const bruto = Number(s.bruto_cents);
   const original = Number(s.saldo_original_cents);
+  const conta = beneficiario?.tem_conta_bancaria ? beneficiario : null;
   return {
     legacyProfileId,
     nome: s.nome,
     nomeResponsavel: s.nome_responsavel,
+    email: beneficiario?.email ?? null,
     status: s.status,
     motivos: s.motivos,
     podeRegistrar: s.status !== 'em_revisao' && Number(s.saldo_cents) > 0,
@@ -467,6 +519,8 @@ export async function detalharResgate(db: Database, legacyProfileId: number): Pr
     taxaResgateCents: Number(s.taxa_resgate_cents),
     saldoOriginalCents: original,
     transferidoLegadoCents: Number(s.transferido_legado_cents),
+    aguardandoLiberacaoCents: Number(s.aguardando_liberacao_cents),
+    aguardandoLiberacaoAntigoCents: Number(s.aguardando_liberacao_antigo_cents),
     registradoCents: Number(s.registrado_cents),
     saldoCents: Number(s.saldo_cents),
     snapshot,
@@ -493,6 +547,9 @@ export async function detalharResgate(db: Database, legacyProfileId: number): Pr
       classe: p.classe,
       motivos: p.motivos,
       pedidoIds: p.pedido_ids,
+      presente: p.presente,
+      presenteador: p.presenteador,
+      aguardandoContado: p.aguardando_contado,
     })),
     pedidos: pedidos.rows.map((p) => ({
       origem: p.familia,

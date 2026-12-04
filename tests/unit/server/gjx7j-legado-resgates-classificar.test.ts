@@ -5,6 +5,7 @@ import {
   liquidoPagamentoCents,
   type PagamentoLegado,
   type PedidoLegado,
+  REGRA_AGUARDANDO_LIBERACAO,
   TAXA_RESGATE_LEGADO_CENTS,
   type VinculoLegado,
 } from '../../../apps/eunenem-server/server/legado-resgates/classificar.js';
@@ -470,5 +471,155 @@ describe('classificarSnapshot', () => {
     expect(fp('cs_a')).toBe(fp('cs_a'));
     expect(fp('cs_a')).not.toBe(fp('cs_b'));
     expect(fp(null)).not.toBe(fp('cs_a'));
+  });
+});
+
+describe('aguardando liberação (status 2) — rule (c), aperture-2ttnw', () => {
+  const aguardando = (id: number, criadoEm: string | null, over: Partial<PagamentoLegado> = {}) =>
+    pagamento({
+      familia: 'nova',
+      id,
+      paymentStatus: 2,
+      price: 100,
+      expectedLiquidPayment: 90,
+      criadoEm,
+      ...over,
+    });
+
+  it('default rule (operator 04/12) counts only payments created from 2026-01-01; older ones are shown, not counted', () => {
+    expect(REGRA_AGUARDANDO_LIBERACAO).toEqual({ contarNoSaldoDesde: '2026-01-01' });
+    const r = classificarSnapshot({
+      pagamentos: [
+        pagamento({ familia: 'nova', id: 1, expectedLiquidPayment: 50 }),
+        aguardando(2, '2026-01-01 00:00:00'),
+        aguardando(3, '2026-11-30 23:59:59', { expectedLiquidPayment: 80 }),
+        aguardando(4, '2025-12-31 23:59:59', { expectedLiquidPayment: 70 }),
+        aguardando(5, null, { expectedLiquidPayment: 60 }),
+      ],
+      pedidos: [],
+      vinculos: [],
+    });
+    expect(r.pagamentos.map((p) => [p.id, p.classe, p.aguardandoContado])).toEqual([
+      [1, 'disponivel_nao_solicitado', false],
+      [2, 'aguardando_liberacao', true],
+      [3, 'aguardando_liberacao', true],
+      [4, 'aguardando_liberacao', false],
+      // No date ⇒ cannot prove it is recent ⇒ not counted.
+      [5, 'aguardando_liberacao', false],
+    ]);
+    expect(r.beneficiarios.get(1)).toMatchObject({
+      emRevisao: false,
+      liquidoDisponivelCents: 5000,
+      aguardandoLiberacaoCents: 9000 + 8000,
+      aguardandoLiberacaoAntigoCents: 7000 + 6000,
+      brutoCents: 10000 * 3,
+      saldoOriginalCents: 5000 + 9000 + 8000,
+    });
+  });
+
+  it('flipping the rule to "never" restores the previous balances exactly', () => {
+    const input = {
+      pagamentos: [
+        pagamento({ familia: 'nova', id: 1, expectedLiquidPayment: 50 }),
+        aguardando(2, '2026-01-01 00:00:00'),
+      ],
+      pedidos: [],
+      vinculos: [],
+    };
+    const nunca = classificarSnapshot({ ...input, regraAguardando: { contarNoSaldoDesde: null } });
+    expect(nunca.pagamentos[1]).toMatchObject({
+      classe: 'aguardando_liberacao',
+      aguardandoContado: false,
+    });
+    expect(nunca.beneficiarios.get(1)).toMatchObject({
+      saldoOriginalCents: 5000,
+      brutoCents: 10000,
+      aguardandoLiberacaoCents: 0,
+      aguardandoLiberacaoAntigoCents: 9000,
+    });
+    const sem = classificarSnapshot({
+      ...input,
+      pagamentos: [input.pagamentos[0] as PagamentoLegado],
+    });
+    // The fingerprint only moves for profiles that actually have a counted payment.
+    expect(nunca.beneficiarios.get(1)?.fingerprintFinanceiro).not.toBe(
+      classificarSnapshot(input).beneficiarios.get(1)?.fingerprintFinanceiro,
+    );
+    expect(sem.beneficiarios.get(1)?.fingerprintFinanceiro).toBe(
+      classificarSnapshot({
+        ...input,
+        pagamentos: [input.pagamentos[0] as PagamentoLegado],
+        regraAguardando: { contarNoSaldoDesde: null },
+      }).beneficiarios.get(1)?.fingerprintFinanceiro,
+    );
+  });
+
+  it('a counted payment with inconsistent values is quarantined, never counted', () => {
+    const r = classificarSnapshot({
+      pagamentos: [aguardando(1, '2026-06-01 10:00:00', { expectedLiquidPayment: 200 })],
+      pedidos: [],
+      vinculos: [],
+    });
+    expect(r.pagamentos[0]).toMatchObject({ classe: 'em_revisao', aguardandoContado: false });
+    expect(r.pagamentos[0]?.motivos).toContain('valores_inconsistentes');
+    expect(r.beneficiarios.get(1)).toMatchObject({
+      emRevisao: true,
+      saldoOriginalCents: 0,
+      aguardandoLiberacaoCents: 0,
+    });
+  });
+
+  it('an old payment with odd values stays out of review (not counted, nothing to pay)', () => {
+    const r = classificarSnapshot({
+      pagamentos: [aguardando(1, '2019-06-01 10:00:00', { expectedLiquidPayment: 200 })],
+      pedidos: [],
+      vinculos: [],
+    });
+    expect(r.beneficiarios.get(1)).toMatchObject({ emRevisao: false, saldoOriginalCents: 0 });
+  });
+
+  it.each([
+    'nova',
+    'antiga',
+  ] as const)('a counted %s payment the legacy already paid in part (amount_paid > 0) → review, never counted', (familia) => {
+    const r = classificarSnapshot({
+      pagamentos: [aguardando(1, '2026-06-01 10:00:00', { familia, amountPaid: 5000 })],
+      pedidos: [],
+      vinculos: [],
+    });
+    expect(r.pagamentos[0]).toMatchObject({ classe: 'em_revisao', aguardandoContado: false });
+    expect(r.pagamentos[0]?.motivos).toContain('pago_parcial');
+    expect(r.beneficiarios.get(1)).toMatchObject({
+      emRevisao: true,
+      saldoOriginalCents: 0,
+      aguardandoLiberacaoCents: 0,
+    });
+  });
+
+  it("an old (not counted) payment with amount_paid > 0 keeps today's behavior: shown, no review", () => {
+    const r = classificarSnapshot({
+      pagamentos: [aguardando(1, '2023-06-01 10:00:00', { amountPaid: 5000 })],
+      pedidos: [],
+      vinculos: [],
+    });
+    expect(r.pagamentos[0]).toMatchObject({
+      classe: 'aguardando_liberacao',
+      aguardandoContado: false,
+      motivos: [],
+    });
+    expect(r.beneficiarios.get(1)).toMatchObject({
+      emRevisao: false,
+      aguardandoLiberacaoAntigoCents: 9000,
+    });
+  });
+
+  it('a recent aguardando payment inside a request stays under review (not counted)', () => {
+    const r = classificarSnapshot({
+      pagamentos: [aguardando(1, '2026-06-01 10:00:00')],
+      pedidos: [pedido({ familia: 'nova', id: 1, amount: 9000 })],
+      vinculos: [v('nova', 1, 1)],
+    });
+    expect(r.pagamentos[0]).toMatchObject({ classe: 'em_revisao', aguardandoContado: false });
+    expect(r.beneficiarios.get(1)).toMatchObject({ emRevisao: true, aguardandoLiberacaoCents: 0 });
   });
 });

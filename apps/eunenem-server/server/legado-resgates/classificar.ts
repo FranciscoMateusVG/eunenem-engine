@@ -9,7 +9,9 @@
  *   - pedido solicitado paga `amount − fee` (o legado grava fee = 367);
  *   - saldo nunca solicitado é pago CHEIO, sem a taxa de 367
  *     (`DEDUZIR_TAXA_RESGATE_NAO_SOLICITADO = false` — decisão do operador
- *     02/12: saldo cheio). Pedidos já solicitados mantêm amount/fee gravados.
+ *     02/12: saldo cheio). Pedidos já solicitados mantêm amount/fee gravados;
+ *   - pagamento "aguardando liberação" (status 2) entra no saldo conforme
+ *     `REGRA_AGUARDANDO_LIBERACAO` (aperture-2ttnw); o resto fica só visível.
  *
  * Qualquer ambiguidade de dinheiro vira `em_revisao` com motivo; a parte
  * limpa do saldo continua visível (nunca vira zero silencioso).
@@ -35,6 +37,10 @@ export interface PagamentoLegado {
   readonly gatewayVariableFee: number;
   readonly stripeOrderId: string | null;
   readonly criadoEm: string | null;
+  /** Gift shown in the admin detail (item names); not money — never classified or fingerprinted. */
+  readonly presente?: string | null;
+  /** Giver's name as typed on the legacy payment (`name`). PII: admin detail only. */
+  readonly presenteador?: string | null;
 }
 
 export interface PedidoLegado {
@@ -71,6 +77,8 @@ export interface PagamentoClassificado extends PagamentoLegado {
   readonly liquidoCents: number;
   readonly classe: ClassePagamento;
   readonly motivos: readonly string[];
+  /** `aguardando_liberacao` payment counted into the balance by `REGRA_AGUARDANDO_LIBERACAO`. */
+  readonly aguardandoContado: boolean;
 }
 
 export interface PedidoClassificado extends PedidoLegado {
@@ -87,6 +95,10 @@ export interface ResumoBeneficiario {
   readonly taxaResgateCents: number;
   readonly saldoOriginalCents: number;
   readonly transferidoLegadoCents: number;
+  /** Net of `aguardando_liberacao` payments counted into `saldoOriginalCents`. */
+  readonly aguardandoLiberacaoCents: number;
+  /** Net of `aguardando_liberacao` payments shown but NOT counted (older than the rule's cutoff). */
+  readonly aguardandoLiberacaoAntigoCents: number;
   readonly emRevisao: boolean;
   readonly motivos: readonly string[];
   /**
@@ -115,6 +127,24 @@ export const TAXA_RESGATE_LEGADO_CENTS = 367;
  * já solicitados continuam pagando `amount − fee` como gravado no legado.
  */
 export const DEDUZIR_TAXA_RESGATE_NAO_SOLICITADO: boolean = false;
+
+export interface RegraAguardandoLiberacao {
+  /**
+   * `aguardando_liberacao` (status 2) payments created on/after this date
+   * (YYYY-MM-DD, legacy local time) count into the balance; older ones — and
+   * undated ones — are only shown. `null` = never count.
+   */
+  readonly contarNoSaldoDesde: string | null;
+}
+
+/**
+ * Regra (c) — decisão do operador 04/12 (aperture-2ttnw): só pagamentos de
+ * 2026 entram no saldo; o mais antigo aparece como "Aguardando liberação
+ * (antigo)" e não conta. Trocar a regra = mudar esta linha e
+ * reimportar (a regra faz parte do hash do import, então o mesmo snapshot
+ * é reclassificado em vez de virar no-op).
+ */
+export const REGRA_AGUARDANDO_LIBERACAO: RegraAguardandoLiberacao = { contarNoSaldoDesde: '2026-01-01' };
 
 const PEDIDO_TRANSFERIDO = new Set(['transferred', 'transfered']);
 const PEDIDO_SOLICITADO = new Set(['confirmed', 'user_created', 'created']);
@@ -167,6 +197,15 @@ function valoresInconsistentes(p: PagamentoLegado): boolean {
   );
 }
 
+function aguardandoRecente(p: PagamentoLegado, regra: RegraAguardandoLiberacao): boolean {
+  return (
+    p.paymentStatus === 2 &&
+    regra.contarNoSaldoDesde !== null &&
+    p.criadoEm !== null &&
+    p.criadoEm.slice(0, 10) >= regra.contarNoSaldoDesde
+  );
+}
+
 export function classificarSnapshot(input: {
   pagamentos: readonly PagamentoLegado[];
   pedidos: readonly PedidoLegado[];
@@ -176,7 +215,9 @@ export function classificarSnapshot(input: {
    * A payment whose owner changed is never re-offered: both profiles go to review.
    */
   donosAnteriores?: ReadonlyMap<string, number>;
+  regraAguardando?: RegraAguardandoLiberacao;
 }): SnapshotClassificado {
+  const regraAguardando = input.regraAguardando ?? REGRA_AGUARDANDO_LIBERACAO;
   const pedidosPorChave = new Map(input.pedidos.map((p) => [chave(p.familia, p.id), p]));
   const pagamentosPorChave = new Map(input.pagamentos.map((p) => [chave(p.familia, p.id), p]));
   const pedidosDoPagamento = new Map<string, string[]>();
@@ -217,9 +258,12 @@ export function classificarSnapshot(input: {
         perfisComPagamentoReatribuido.add(dono);
       }
     }
-    if ((p.paymentStatus === 4 || pedidos.length > 0) && valoresInconsistentes(p)) {
+    const contaNoSaldo = p.paymentStatus === 4 || aguardandoRecente(p, regraAguardando);
+    if ((contaNoSaldo || pedidos.length > 0) && valoresInconsistentes(p)) {
       motivos.push('valores_inconsistentes');
     }
+    // A counted awaiting-release payment the legacy already paid in part is never re-offered whole.
+    if (aguardandoRecente(p, regraAguardando) && p.amountPaid > 0) motivos.push('pago_parcial');
     if ((p.paymentStatus === 1 || p.paymentStatus === 2) && pedidos.length > 0) {
       motivos.push('item_nao_disponivel_em_pedido');
     }
@@ -298,12 +342,14 @@ export function classificarSnapshot(input: {
 
   const pagamentosClassificados: PagamentoClassificado[] = input.pagamentos.map((p) => {
     const k = chave(p.familia, p.id);
+    const classe = classePagamento.get(k) as ClassePagamento;
     return {
       ...p,
       brutoCents: floatToCentsLegado(p.price),
       liquidoCents: liquidoPagamentoCents(p),
-      classe: classePagamento.get(k) as ClassePagamento,
+      classe,
       motivos: motivosPagamento.get(k) ?? [],
+      aguardandoContado: classe === 'aguardando_liberacao' && aguardandoRecente(p, regraAguardando),
     };
   });
 
@@ -315,6 +361,8 @@ export function classificarSnapshot(input: {
       solicitado: number;
       disponivel: number;
       transferido: number;
+      aguardando: number;
+      aguardandoAntigo: number;
       motivos: Set<string>;
       financeiro: string[];
     }
@@ -322,7 +370,16 @@ export function classificarSnapshot(input: {
   const get = (profileId: number) => {
     let a = acc.get(profileId);
     if (!a) {
-      a = { bruto: 0, solicitado: 0, disponivel: 0, transferido: 0, motivos: new Set(), financeiro: [] };
+      a = {
+        bruto: 0,
+        solicitado: 0,
+        disponivel: 0,
+        transferido: 0,
+        aguardando: 0,
+        aguardandoAntigo: 0,
+        motivos: new Set(),
+        financeiro: [],
+      };
       acc.set(profileId, a);
     }
     return a;
@@ -333,13 +390,22 @@ export function classificarSnapshot(input: {
     for (const m of p.motivos) a.motivos.add(m);
     const pedidosDoItem = [...(pedidosDoPagamento.get(chave(p.familia, p.id)) ?? [])].sort().join(',');
     a.financeiro.push(
-      ['P', p.familia, p.id, p.paymentStatus, p.paymentType, p.classe, p.brutoCents, p.liquidoCents, p.amountPaid, pedidosDoItem, p.stripeOrderId ?? ''].join('|'),
+      [
+        'P', p.familia, p.id, p.paymentStatus, p.paymentType, p.classe, p.brutoCents, p.liquidoCents, p.amountPaid, pedidosDoItem, p.stripeOrderId ?? '',
+        // Only counted payments add a field, so every other profile keeps its fingerprint.
+        ...(p.aguardandoContado ? ['aguardando_contado'] : []),
+      ].join('|'),
     );
     if (p.classe === 'disponivel_nao_solicitado') {
       a.disponivel += p.liquidoCents;
       a.bruto += p.brutoCents;
     } else if (p.classe === 'solicitado') {
       a.bruto += p.brutoCents;
+    } else if (p.aguardandoContado) {
+      a.aguardando += p.liquidoCents;
+      a.bruto += p.brutoCents;
+    } else if (p.classe === 'aguardando_liberacao') {
+      a.aguardandoAntigo += p.liquidoCents;
     }
   }
   for (const profileId of perfisComPagamentoReatribuido) get(profileId).motivos.add('pagamento_reatribuido');
@@ -360,8 +426,10 @@ export function classificarSnapshot(input: {
       liquidoSolicitadoCents: a.solicitado,
       liquidoDisponivelCents: a.disponivel,
       taxaResgateCents: taxa,
-      saldoOriginalCents: a.solicitado + Math.max(0, a.disponivel - taxa),
+      saldoOriginalCents: a.solicitado + Math.max(0, a.disponivel - taxa) + a.aguardando,
       transferidoLegadoCents: a.transferido,
+      aguardandoLiberacaoCents: a.aguardando,
+      aguardandoLiberacaoAntigoCents: a.aguardandoAntigo,
       emRevisao: a.motivos.size > 0,
       motivos: [...a.motivos].sort(),
       fingerprintFinanceiro: createHash('sha256').update(a.financeiro.sort().join('\n')).digest('hex'),
