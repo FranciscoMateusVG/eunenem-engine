@@ -841,6 +841,13 @@ export type {
   LifecycleEmailRepository,
   LifecycleEmailVars,
 } from './adapters/email/lifecycle-email-repository.js';
+export type {
+  ListarMovimentosPixInput,
+  MovimentoPixExtrato,
+  PixExtratoReader,
+} from './adapters/pagamentos/pix-extrato-reader.js';
+export { PixExtratoIndisponivelError } from './adapters/pagamentos/pix-extrato-reader.js';
+export type { ConciliacaoExtratoPix } from './adapters/pagamentos/repository.js';
 export type { PendenciasDesativacaoRepository } from './adapters/usuario/pendencias-desativacao.js';
 export type { PendenciaDesativacao } from './domain/usuario/value-objects/pendencia-desativacao.js';
 export { ArrecadacaoRecebedorAlteradoConcorrentementeError } from './errors/arrecadacao/recebedor-alterado-concorrentemente.error.js';
@@ -1218,6 +1225,15 @@ export {
   aprovarPagamentoComTransacaoVerificada,
 } from './use-cases/pagamentos/aprovar-pagamento.js';
 export type {
+  ConciliarPagamentosPixComExtratoDeps,
+  ConciliarPagamentosPixComExtratoInput,
+  ResultadoConciliacaoExtrato,
+} from './use-cases/pagamentos/conciliar-pagamentos-pix-com-extrato.js';
+export {
+  CONCILIACAO_EXTRATO_LOTE_MAX,
+  conciliarPagamentosPixComExtrato,
+} from './use-cases/pagamentos/conciliar-pagamentos-pix-com-extrato.js';
+export type {
   CriarIntencaoPagamentoDeps,
   CriarIntencaoPagamentoInput,
 } from './use-cases/pagamentos/criar-intencao-pagamento.js';
@@ -1362,6 +1378,8 @@ export type {
 export {
   PIX_COBRANCA_RECONCILIATION_BATCH_SIZE,
   PIX_COBRANCA_RECONCILIATION_LEASE_MS,
+  PIX_EXTRATO_ASSENTAMENTO_MS,
+  PIX_EXTRATO_JANELA_RETENTATIVA_MS,
   reconciliarCobrancasPix,
 } from './use-cases/pagamentos/reconciliar-cobrancas-pix.js';
 export type {
