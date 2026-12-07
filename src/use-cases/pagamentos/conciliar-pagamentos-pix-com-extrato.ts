@@ -118,7 +118,12 @@ export async function conciliarPagamentosPixComExtrato(
         const elegiveis: JanelaCobrancaPix[] = [];
         const idPorTxid = new Map<string, string>();
         for (const idPagamento of ids) {
-          const triagem = triar(idPagamento, await deps.pagamentoRepository.findById(idPagamento));
+          const pagamento = await deps.pagamentoRepository.findById(idPagamento);
+          if (pagamento?.status === 'aprovado') {
+            resultados.set(idPagamento, await reaplicarAprovado(deps, pagamento));
+            continue;
+          }
+          const triagem = triar(idPagamento, pagamento);
           if ('resultado' in triagem) {
             resultados.set(idPagamento, triagem);
           } else {
@@ -132,6 +137,8 @@ export async function conciliarPagamentosPixComExtrato(
             pixExtratoReader: deps.pixExtratoReader,
             clock: deps.clock,
             ...(deps.esperar ? { esperar: deps.esperar } : {}),
+            // Past cases: also see any reversal booked after the credit.
+            ateHoje: true,
           },
           elegiveis,
         );
@@ -191,13 +198,73 @@ async function decidir(
   };
 }
 
+/**
+ * Already approved (a repeated click, or a previous click whose bookkeeping
+ * failed AFTER the approval CAS committed). Inter PIX payments replay the
+ * finalizer from the PERSISTED verified transaction: it never re-approves,
+ * re-publishes or re-sends the receipt (those belong to the CAS winner), but
+ * it does repair a missing ledger and re-admits the lifecycle email.
+ */
+async function reaplicarAprovado(
+  deps: ConciliarPagamentosPixComExtratoDeps,
+  pagamento: Pagamento,
+): Promise<ResultadoConciliacaoExtrato> {
+  const idPagamento = pagamento.id;
+  const transacao = pagamento.transacaoExterna;
+  if (pagamento.intencao.metodo !== 'pix' || transacao?.provedor !== 'inter') {
+    return { idPagamento, resultado: 'ja_aprovado' };
+  }
+  try {
+    await finalizarComReplay(() =>
+      finalizarPagamentoAprovadoComTransacaoVerificada(finalizarDeps(deps), {
+        idPagamento,
+        transacao,
+      }),
+    );
+    return { idPagamento, resultado: 'ja_aprovado' };
+  } catch (error) {
+    deps.observability.logger.error('pagamento.conciliacao_extrato.falhou', {
+      idPagamento,
+      errorType: error instanceof Error ? error.name : 'unknown',
+    });
+    return { idPagamento, resultado: 'falhou' };
+  }
+}
+
+function finalizarDeps(deps: ConciliarPagamentosPixComExtratoDeps) {
+  return {
+    pagamentoRepository: deps.pagamentoRepository,
+    pagamentoEventPublisher: deps.pagamentoEventPublisher,
+    contribuicaoRepository: deps.contribuicaoRepository,
+    campanhaRepository: deps.campanhaRepository,
+    livroFinanceiroRepository: deps.livroFinanceiroRepository,
+    clock: deps.clock,
+    observability: deps.observability,
+    ...(deps.pixReceiptNotifier ? { pixReceiptNotifier: deps.pixReceiptNotifier } : {}),
+    lifecyclePaymentFinalized: deps.lifecyclePaymentFinalized,
+  };
+}
+
+/**
+ * Two concurrent clicks: the approval CAS has one winner, but both may race
+ * to write the ledger. The loser replays once — the replay path verifies the
+ * winner's ledger instead of writing its own.
+ */
+async function finalizarComReplay(finalizar: () => Promise<unknown>): Promise<void> {
+  try {
+    await finalizar();
+  } catch (error) {
+    if (!(error instanceof FinanceiroPagamentoJaRegistradoError)) throw error;
+    await finalizar();
+  }
+}
+
 /** Eligibility, decided from OUR persisted state only (never request input). */
 function triar(
   idPagamento: string,
   pagamento: Pagamento | undefined,
 ): ResultadoConciliacaoExtrato | JanelaCobrancaPix {
   if (!pagamento) return { idPagamento, resultado: 'nao_encontrado' };
-  if (pagamento.status === 'aprovado') return { idPagamento, resultado: 'ja_aprovado' };
   const { externalRef, expiraEm } = pagamento.intencao;
   if (!podeRecuperarPagamentoRejeitadoPorExtrato(pagamento) || !externalRef || !expiraEm) {
     return { idPagamento, resultado: 'inelegivel', status: pagamento.status };
@@ -217,20 +284,9 @@ async function aprovarPorExtrato(
   credito: CreditoPixExtrato,
   ator: ConciliarPagamentosPixComExtratoInput['ator'],
 ): Promise<ResultadoConciliacaoExtrato> {
-  const finalizar = () =>
-    finalizarPagamentoAprovadoComTransacaoVerificada(
-      {
-        pagamentoRepository: deps.pagamentoRepository,
-        pagamentoEventPublisher: deps.pagamentoEventPublisher,
-        contribuicaoRepository: deps.contribuicaoRepository,
-        campanhaRepository: deps.campanhaRepository,
-        livroFinanceiroRepository: deps.livroFinanceiroRepository,
-        clock: deps.clock,
-        observability: deps.observability,
-        ...(deps.pixReceiptNotifier ? { pixReceiptNotifier: deps.pixReceiptNotifier } : {}),
-        lifecyclePaymentFinalized: deps.lifecyclePaymentFinalized,
-      },
-      {
+  try {
+    await finalizarComReplay(() =>
+      finalizarPagamentoAprovadoComTransacaoVerificada(finalizarDeps(deps), {
         idPagamento,
         transacao: {
           id: credito.e2eId,
@@ -241,18 +297,8 @@ async function aprovarPorExtrato(
           statusBruto: STATUS_BRUTO_CREDITO_EXTRATO,
         },
         conciliacaoExtrato: { txid: janela.txid, origem: 'admin', ator },
-      },
+      }),
     );
-  try {
-    try {
-      await finalizar();
-    } catch (error) {
-      // Two concurrent clicks: the approval CAS has one winner, but both may
-      // race to write the ledger. The loser replays once — the replay path
-      // verifies the winner's ledger instead of writing its own.
-      if (!(error instanceof FinanceiroPagamentoJaRegistradoError)) throw error;
-      await finalizar();
-    }
     deps.observability.logger.info('pagamento.conciliado_por_extrato', {
       idPagamento,
       idAtor: ator.idUsuario,

@@ -104,6 +104,7 @@ async function seedRejeitado(
   await rig.pagamentoRepository.save(pagamento);
   rig.plataformaPorCampanha.set(pagamento.intencao.idCampanha, idPlataforma);
   rig.movimentos.push({
+    tipoTransacao: 'PIX',
     tipoOperacao: 'C',
     txid,
     e2eId: E2E,

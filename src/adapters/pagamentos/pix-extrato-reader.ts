@@ -10,13 +10,21 @@
  * rejection.
  *
  * The adapter reports faithfully and decides nothing: it returns every PIX
- * movement (credit AND debit) in the requested BRT date range, with each
- * field present only when Inter sent a well-formed value. Matching policy
+ * (or possibly-PIX) movement — credit, debit or unidentifiable — in the
+ * requested BRT date range, with each field present only when Inter sent a
+ * well-formed value. Matching policy
  * (txid, window, amount, ambiguity, reversal) lives in the use case.
  */
 export interface MovimentoPixExtrato {
-  readonly tipoOperacao: 'C' | 'D';
-  /** `detalhes.txId` — present on credits that settled one of our cobs. */
+  /**
+   * `PIX`, or `desconhecido` when Inter sent no usable type (such rows might
+   * be PIX). Rows explicitly typed as something else (TARIFA, ...) are only
+   * returned when they carry a txId.
+   */
+  readonly tipoTransacao: 'PIX' | 'desconhecido';
+  /** `desconhecido` when Inter's `tipoOperacao` is neither C nor D. */
+  readonly tipoOperacao: 'C' | 'D' | 'desconhecido';
+  /** `detalhes.txId`, verbatim (never trimmed or normalized). */
   readonly txid?: string;
   /** `detalhes.endToEndId`, only when it is a 32-char alphanumeric E2E. */
   readonly e2eId?: string;

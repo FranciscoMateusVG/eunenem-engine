@@ -65,6 +65,12 @@ export interface VerificarCreditosPixDeps {
   readonly clock: () => Date;
   /** Injectable pacing (tests pass a no-op). */
   readonly esperar?: (ms: number) => Promise<void>;
+  /**
+   * Read each window's statement through TODAY, not just the day after
+   * expiry. Historical recovery uses it so a reversal (MED/devolução) booked
+   * days or weeks after the credit is seen before approving.
+   */
+  readonly ateHoje?: boolean;
 }
 
 export interface ResultadoVerificacaoCreditos {
@@ -87,7 +93,8 @@ export async function verificarCreditosPixNoExtrato(
   if (janelas.length === 0) return { porTxid, consultas: 0, falha: null };
 
   const hoje = diaBrt(deps.clock());
-  const faixas = faixasDeConsulta(janelas, hoje);
+  const ateHoje = deps.ateHoje === true;
+  const faixas = faixasDeConsulta(janelas, hoje, ateHoje);
   const esperar = deps.esperar ?? esperarPadrao;
   const movimentosPorFaixa: Array<{
     readonly faixa: FaixaDias;
@@ -112,7 +119,7 @@ export async function verificarCreditosPixNoExtrato(
   }
 
   for (const janela of janelas) {
-    const necessaria = faixaDaJanela(janela, hoje);
+    const necessaria = faixaDaJanela(janela, hoje, ateHoje);
     const cobertura = movimentosPorFaixa.find(
       ({ faixa }) => faixa.inicio <= necessaria.inicio && necessaria.fim <= faixa.fim,
     );
@@ -130,60 +137,88 @@ function classificar(
   janela: JanelaCobrancaPix,
   movimentos: readonly MovimentoPixExtrato[],
 ): VerificacaoCreditoPix {
-  const creditos = movimentos.filter((m) => m.tipoOperacao === 'C' && m.txid === janela.txid);
-  if (creditos.length === 0) return { tipo: 'ausente' };
+  // A txId equal to ours only after trimming/case-folding is NOT our txid,
+  // but it is not proof of absence either.
+  const nossos = movimentos.filter(
+    (m) => m.txid !== undefined && normalizarTxid(m.txid) === normalizarTxid(janela.txid),
+  );
+  if (nossos.some((m) => m.txid !== janela.txid)) {
+    return { tipo: 'inconclusivo', motivo: 'linha_ilegivel' };
+  }
+  if (nossos.some((m) => m.tipoOperacao === 'D')) {
+    return { tipo: 'inconclusivo', motivo: 'debito_relacionado' };
+  }
+  if (nossos.some((m) => m.tipoOperacao !== 'C' || m.tipoTransacao !== 'PIX')) {
+    return { tipo: 'inconclusivo', motivo: 'linha_ilegivel' };
+  }
+  if (nossos.length === 0) {
+    return movimentos.some((m) => podeSerNossoCredito(m, janela))
+      ? { tipo: 'inconclusivo', motivo: 'linha_ilegivel' }
+      : { tipo: 'ausente' };
+  }
+  return classificarCreditos(janela, nossos, movimentos);
+}
 
+function classificarCreditos(
+  janela: JanelaCobrancaPix,
+  creditos: readonly MovimentoPixExtrato[],
+  movimentos: readonly MovimentoPixExtrato[],
+): VerificacaoCreditoPix {
   // The same statement line may be repeated (pagination overlap, replays):
   // identical lines collapse; anything that is not identical is ambiguous.
-  const distintos = new Map<string, MovimentoPixExtrato>();
+  const distintos = new Map<string, CreditoPixExtrato>();
   for (const credito of creditos) {
     if (
       credito.e2eId === undefined ||
       !PixCobrancaE2eIdSchema.safeParse(credito.e2eId).success ||
       credito.valorCents === undefined ||
-      credito.ocorridoEm === undefined
+      credito.ocorridoEm === undefined ||
+      credito.somenteData === true
     ) {
       return { tipo: 'inconclusivo', motivo: 'linha_ilegivel' };
     }
-    const chave = `${credito.e2eId}|${credito.valorCents}|${credito.ocorridoEm.getTime()}`;
-    distintos.set(chave, credito);
+    distintos.set(`${credito.e2eId}|${credito.valorCents}|${credito.ocorridoEm.getTime()}`, {
+      txid: janela.txid,
+      e2eId: credito.e2eId,
+      valorCents: credito.valorCents,
+      creditadoEm: credito.ocorridoEm,
+    });
   }
-  if (distintos.size !== 1) return { tipo: 'inconclusivo', motivo: 'credito_ambiguo' };
-  const [credito] = [...distintos.values()];
-  if (
-    credito === undefined ||
-    credito.e2eId === undefined ||
-    credito.valorCents === undefined ||
-    credito.ocorridoEm === undefined
-  ) {
-    return { tipo: 'inconclusivo', motivo: 'linha_ilegivel' };
+  const [credito, ...outros] = [...distintos.values()];
+  if (credito === undefined || outros.length > 0) {
+    return { tipo: 'inconclusivo', motivo: 'credito_ambiguo' };
   }
   if (credito.valorCents !== janela.valorCents) {
     return { tipo: 'inconclusivo', motivo: 'valor_divergente' };
   }
-  if (!dentroDaJanela(janela, credito.ocorridoEm, credito.somenteData === true)) {
+  if (!dentroDaJanela(janela, credito.creditadoEm)) {
     return { tipo: 'inconclusivo', motivo: 'fora_da_janela' };
   }
-  // A debit that references the same E2E or txid (MED/devolução/estorno) means
-  // the money may not be with us any more: never auto-approve on top of it.
-  const e2eId = credito.e2eId;
-  if (
-    movimentos.some((m) => m.tipoOperacao === 'D' && (m.e2eId === e2eId || m.txid === janela.txid))
-  ) {
+  // Any non-credit row on the same E2E (MED/devolução/estorno, or a row whose
+  // operation Inter did not state) means the money may not be with us any
+  // more: never auto-approve on top of it. TARIFA rows never reach here.
+  if (movimentos.some((m) => m.tipoOperacao !== 'C' && m.e2eId === credito.e2eId)) {
     return { tipo: 'inconclusivo', motivo: 'debito_relacionado' };
   }
-  return {
-    tipo: 'creditado',
-    credito: {
-      txid: janela.txid,
-      e2eId,
-      valorCents: credito.valorCents,
-      creditadoEm: credito.ocorridoEm,
-    },
-  };
+  return { tipo: 'creditado', credito };
 }
 
-function dentroDaJanela(janela: JanelaCobrancaPix, instante: Date, somenteData: boolean): boolean {
+function normalizarTxid(txid: string): string {
+  return txid.trim().toLowerCase();
+}
+
+/**
+ * A row without a txId that could still be this cob's credit: not a known
+ * debit, amount equal or unreadable, time inside the window or unreadable.
+ * Never proof of absence — the cob stays pending (bounded retry).
+ */
+function podeSerNossoCredito(m: MovimentoPixExtrato, janela: JanelaCobrancaPix): boolean {
+  if (m.txid !== undefined || m.tipoOperacao === 'D') return false;
+  if (m.valorCents !== undefined && m.valorCents !== janela.valorCents) return false;
+  return m.ocorridoEm === undefined || dentroDaJanela(janela, m.ocorridoEm, m.somenteData === true);
+}
+
+function dentroDaJanela(janela: JanelaCobrancaPix, instante: Date, somenteData = false): boolean {
   const inicio = janela.criadaEm.getTime() - MARGEM_JANELA_EXTRATO_MS;
   const fim = janela.expiraEm.getTime() + MARGEM_JANELA_EXTRATO_MS;
   if (!somenteData) return instante.getTime() >= inicio && instante.getTime() <= fim;
@@ -202,9 +237,11 @@ interface FaixaDias {
  * AFTER (expiry + margin) — a late booking can land on the next statement
  * day — capped at today.
  */
-function faixaDaJanela(janela: JanelaCobrancaPix, hoje: string): FaixaDias {
+function faixaDaJanela(janela: JanelaCobrancaPix, hoje: string, ateHoje = false): FaixaDias {
   const inicio = diaBrt(new Date(janela.criadaEm.getTime() - MARGEM_JANELA_EXTRATO_MS));
-  const fimBruto = diaBrt(new Date(janela.expiraEm.getTime() + MARGEM_JANELA_EXTRATO_MS + DIA_MS));
+  const fimBruto = ateHoje
+    ? hoje
+    : diaBrt(new Date(janela.expiraEm.getTime() + MARGEM_JANELA_EXTRATO_MS + DIA_MS));
   const fim = fimBruto > hoje ? hoje : fimBruto;
   return { inicio, fim: fim < inicio ? inicio : fim };
 }
@@ -214,9 +251,13 @@ function faixaDaJanela(janela: JanelaCobrancaPix, hoje: string): FaixaDias {
  * as possible. Windows are sorted by start; a window joins the current range
  * while the range stays within the cap, otherwise it opens a new range.
  */
-export function faixasDeConsulta(janelas: readonly JanelaCobrancaPix[], hoje: string): FaixaDias[] {
+export function faixasDeConsulta(
+  janelas: readonly JanelaCobrancaPix[],
+  hoje: string,
+  ateHoje = false,
+): FaixaDias[] {
   const necessarias = janelas
-    .map((janela) => faixaDaJanela(janela, hoje))
+    .map((janela) => faixaDaJanela(janela, hoje, ateHoje))
     .sort((a, b) => (a.inicio < b.inicio ? -1 : a.inicio > b.inicio ? 1 : 0));
   const faixas: FaixaDias[] = [];
   for (const faixa of necessarias) {

@@ -76,6 +76,11 @@ export function ConciliarExtratoBlock({ pagamento }: { pagamento: PagamentoDTO }
   const conciliadoPorExtrato =
     pagamento.status === "aprovado" && transacao?.statusBruto === "EXTRATO_CREDITO";
   const auditoria = useConciliacaoExtrato(pagamento.id, { enabled: conciliadoPorExtrato });
+  // Approved from the statement but the ledger never got written (bookkeeping
+  // failed after the approval committed): the same click replays the
+  // finalizer server-side without approving twice.
+  const reparavel = conciliadoPorExtrato && pagamento.lancamentos.length === 0;
+  const acionavel = recuperavel || reparavel;
 
   if (!recuperavel && !conciliadoPorExtrato) return null;
 
@@ -89,19 +94,19 @@ export function ConciliarExtratoBlock({ pagamento }: { pagamento: PagamentoDTO }
         <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-ink-mute">
           extrato inter
         </span>
-        {recuperavel && !confirmando && (
+        {acionavel && !confirmando && (
           <button
             type="button"
             onClick={() => setConfirmando(true)}
             disabled={conciliar.isPending}
             className="inline-flex items-center gap-2 rounded-md border border-emerald-300 bg-emerald-50 px-4 py-2 font-mono text-[12px] uppercase tracking-[0.14em] text-emerald-800 transition-colors hover:bg-emerald-100 focus:outline-none focus:ring-2 focus:ring-emerald-300 disabled:opacity-50"
           >
-            Conciliar com extrato
+            {reparavel ? "Concluir conciliação" : "Conciliar com extrato"}
           </button>
         )}
       </div>
 
-      {recuperavel && confirmando && (
+      {acionavel && confirmando && (
         <div className="space-y-3 rounded-md border border-line bg-paper p-4" role="group">
           <p className="text-[13px] leading-relaxed text-ink-soft">
             O servidor vai consultar o extrato Inter e aprovar este pagamento de{" "}

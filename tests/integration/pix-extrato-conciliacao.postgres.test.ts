@@ -205,10 +205,30 @@ beforeEach(async () => {
   paginas = null;
 });
 
-function harness(clock: () => Date = () => AGORA) {
+function harness(clock: () => Date = () => AGORA, opts: { falhaLivroUmaVez?: boolean } = {}) {
   const logger = new RecordingLogger();
   const events = new PagamentoEventPublisherMemory();
   const recebedorRepository = new RecebedorRepositoryPostgres(testDb.db);
+  const livro = new LivroFinanceiroRepositoryPostgres(testDb.db, recebedorRepository);
+  // Fault injection AFTER the approval CAS: the finalizer's first ledger read
+  // fails once (transient DB error), exactly like a crash between CAS and
+  // bookkeeping.
+  let falhar = opts.falhaLivroUmaVez === true;
+  const livroFinanceiroRepository = new Proxy(livro, {
+    get(target, prop, receiver) {
+      const value = Reflect.get(target, prop, receiver);
+      if (prop === 'findLancamentosByIdPagamento' && typeof value === 'function') {
+        return async (...args: unknown[]) => {
+          if (falhar) {
+            falhar = false;
+            throw new Error('transient ledger failure');
+          }
+          return value.apply(target, args);
+        };
+      }
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
   const pixExtratoReader = new PixExtratoReaderInter(
     { ...credentials, scope: 'extrato.read', contaCorrente: '12345678' },
     transport,
@@ -219,10 +239,7 @@ function harness(clock: () => Date = () => AGORA) {
     pagamentoEventPublisher: events,
     contribuicaoRepository: new ContribuicaoRepositoryPostgres(testDb.db),
     campanhaRepository: new CampanhaRepositoryPostgres(testDb.db, recebedorRepository),
-    livroFinanceiroRepository: new LivroFinanceiroRepositoryPostgres(
-      testDb.db,
-      recebedorRepository,
-    ),
+    livroFinanceiroRepository,
     clock,
     observability: { logger, tracer: noopTracer() },
     esperar: async () => {},
@@ -489,6 +506,45 @@ describe('reconciler: expired ATIVA cob is checked against the Inter statement',
     ]);
   });
 
+  it.each([
+    [
+      'unknown tipoOperacao on our txid',
+      (txid: string) => creditoLinha(txid, e2eFor('L1'), { tipoOperacao: '?' }),
+    ],
+    ['padded txId', (txid: string) => creditoLinha(` ${txid} `, e2eFor('L2'))],
+    ['upper-cased txId', (txid: string) => creditoLinha(txid.toUpperCase(), e2eFor('L3'))],
+    [
+      'non-cent-exact numeric valor (84.004)',
+      (txid: string) => creditoLinha(txid, e2eFor('L4'), { valor: 84.004 }),
+    ],
+    [
+      'date-only credit (no time of day)',
+      (txid: string) => creditoLinha(txid, e2eFor('L5'), { dataInclusao: undefined }),
+    ],
+    [
+      'PIX credit without txId, same amount, inside the window',
+      (_txid: string) => creditoLinha('', e2eFor('L6'), { detalhes: { endToEndId: e2eFor('L6') } }),
+    ],
+    [
+      'row without tipoTransacao carrying our txid',
+      (txid: string) => creditoLinha(txid, e2eFor('L7'), { tipoTransacao: undefined }),
+    ],
+  ])('%s → neither approved nor rejected (stays pending)', async (_caso, linha) => {
+    const { id, txid } = await seedCob();
+    extratoLinhas = [linha(txid)];
+    const h = harness();
+
+    await expect(h.reconciliar()).resolves.toMatchObject({ approved: 0, rejected: 0, deferred: 1 });
+    await expect(repo.findById(id)).resolves.toMatchObject({ status: 'pendente' });
+  });
+
+  it('exact numeric valor (84) is accepted as 8400 cents', async () => {
+    const { id, txid } = await seedCob();
+    extratoLinhas = [creditoLinha(txid, e2eFor('M1'), { valor: 84 })];
+    await expect(harness().reconciliar()).resolves.toMatchObject({ approved: 1 });
+    await expect(repo.findById(id)).resolves.toMatchObject({ status: 'aprovado' });
+  });
+
   it('many expired ATIVA cobs in one run → ONE statement query (Inter 429s bursts)', async () => {
     const [, pago] = [await seedCob(), await seedCob(), await seedCob()];
     extratoLinhas = [creditoLinha(pago?.txid ?? '', e2eFor('F1'))];
@@ -599,6 +655,48 @@ describe('Conciliar com extrato: recovery of PIX payments rejected as ATIVA_EXPI
     ).toBe(true);
     expect(h.events.getEventosPublicados()).toHaveLength(1);
     expect(await lancamentos(id)).toHaveLength(2);
+  });
+
+  it('bookkeeping fails AFTER the approval CAS → the next click repairs it (no second approval)', async () => {
+    const { id, txid } = await rejectedByOldReconciler();
+    extratoLinhas = [creditoLinha(txid, e2eFor('N1'))];
+    const h = harness(() => AGORA, { falhaLivroUmaVez: true });
+
+    await expect(h.conciliar([id])).resolves.toEqual([{ idPagamento: id, resultado: 'falhou' }]);
+    await expect(repo.findById(id)).resolves.toMatchObject({ status: 'aprovado' });
+    await expect(repo.findConciliacaoExtratoPix(id)).resolves.toMatchObject({ origem: 'admin' });
+    expect(await lancamentos(id)).toHaveLength(0);
+
+    await expect(h.conciliar([id])).resolves.toEqual([
+      { idPagamento: id, resultado: 'ja_aprovado' },
+    ]);
+    expect(await lancamentos(id)).toHaveLength(2);
+    expect(h.events.getEventosPublicados()).toHaveLength(1);
+  });
+
+  it('weeks later: reads the statement through TODAY and refuses a credit that was later reversed', async () => {
+    const { id, txid } = await rejectedByOldReconciler();
+    const e2eId = e2eFor('O1');
+    extratoLinhas = [
+      creditoLinha(txid, e2eId),
+      {
+        ...creditoLinha('', e2eId, {
+          tipoOperacao: 'D',
+          dataInclusao: '2026-12-20 10:00:00',
+          dataTransacao: '2026-12-20',
+        }),
+        detalhes: { tipoDetalhe: 'DetalhePix', endToEndId: e2eId },
+      },
+    ];
+    const h = harness(() => new Date('2026-12-28T15:00:00.000Z'));
+
+    await expect(h.conciliar([id])).resolves.toEqual([
+      { idPagamento: id, resultado: 'inconclusivo', motivo: 'debito_relacionado' },
+    ]);
+    await expect(repo.findById(id)).resolves.toMatchObject({ status: 'rejeitado' });
+    expect(extratoCalls()).toHaveLength(1);
+    expect(extratoCalls()[0]).toContain('dataInicio=2026-12-07');
+    expect(extratoCalls()[0]).toContain('dataFim=2026-12-28');
   });
 
   it('rejected + no credit → stays rejected', async () => {

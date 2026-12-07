@@ -129,8 +129,17 @@ function checkStatus(status: number): void {
   if (status !== 200) throw new PixExtratoIndisponivelError('unavailable');
 }
 
+/**
+ * Maps every row that IS or MIGHT BE a PIX movement. Rows Inter explicitly
+ * types as something else (TARIFA, BOLETO, ...) without a txId are skipped:
+ * a TARIFA debit carries the E2E of the PIX it charges for and is not a
+ * refund. Anything unidentifiable is reported with `desconhecido` fields so
+ * the use case treats it conservatively instead of as proof of absence.
+ */
 function mapMovimentoPix(raw: unknown): MovimentoPixExtrato | null {
-  if (raw === null || typeof raw !== 'object') return null;
+  if (raw === null || typeof raw !== 'object') {
+    return { tipoTransacao: 'desconhecido', tipoOperacao: 'desconhecido' };
+  }
   const row = raw as {
     tipoTransacao?: unknown;
     tipoOperacao?: unknown;
@@ -139,24 +148,15 @@ function mapMovimentoPix(raw: unknown): MovimentoPixExtrato | null {
     dataTransacao?: unknown;
     detalhes?: unknown;
   };
-  if (row.tipoTransacao !== 'PIX') return null;
-  if (row.tipoOperacao !== 'C' && row.tipoOperacao !== 'D') return null;
-  const detalhes =
-    row.detalhes !== null && typeof row.detalhes === 'object'
-      ? (row.detalhes as { txId?: unknown; endToEndId?: unknown })
-      : {};
-  const txid =
-    typeof detalhes.txId === 'string' && detalhes.txId.trim() !== ''
-      ? detalhes.txId.trim()
-      : undefined;
-  const e2eId =
-    typeof detalhes.endToEndId === 'string' && E2E.test(detalhes.endToEndId)
-      ? detalhes.endToEndId
-      : undefined;
+  const { txid, e2eId } = lerDetalhes(row.detalhes);
+  const tipoTransacao = classificarTipoTransacao(row.tipoTransacao);
+  if (tipoTransacao === null && txid === undefined) return null;
   const valorCents = parseValorCents(row.valor);
   const instante = parseInstante(row.dataInclusao, row.dataTransacao);
   return {
-    tipoOperacao: row.tipoOperacao,
+    tipoTransacao: tipoTransacao ?? 'desconhecido',
+    tipoOperacao:
+      row.tipoOperacao === 'C' || row.tipoOperacao === 'D' ? row.tipoOperacao : 'desconhecido',
     ...(txid !== undefined ? { txid } : {}),
     ...(e2eId !== undefined ? { e2eId } : {}),
     ...(valorCents !== undefined ? { valorCents } : {}),
@@ -164,10 +164,30 @@ function mapMovimentoPix(raw: unknown): MovimentoPixExtrato | null {
   };
 }
 
+function lerDetalhes(detalhes: unknown): { txid?: string; e2eId?: string } {
+  if (detalhes === null || typeof detalhes !== 'object') return {};
+  const { txId, endToEndId } = detalhes as { txId?: unknown; endToEndId?: unknown };
+  return {
+    // Exact, untrimmed: a padded/altered txId must never equal ours by accident.
+    ...(typeof txId === 'string' && txId !== '' ? { txid: txId } : {}),
+    ...(typeof endToEndId === 'string' && E2E.test(endToEndId) ? { e2eId: endToEndId } : {}),
+  };
+}
+
+/** `PIX`; `desconhecido` when absent/blank; null when explicitly another type. */
+function classificarTipoTransacao(tipo: unknown): 'PIX' | 'desconhecido' | null {
+  if (tipo === 'PIX') return 'PIX';
+  return typeof tipo === 'string' && tipo.trim() !== '' ? null : 'desconhecido';
+}
+
+/**
+ * Exact cents only. A JSON number is read through its shortest decimal
+ * representation (never `toFixed`, which would round 84.004 to 84.00).
+ */
 function parseValorCents(valor: unknown): number | undefined {
-  const text = typeof valor === 'number' ? valor.toFixed(2) : valor;
+  const text = typeof valor === 'number' && Number.isFinite(valor) ? String(valor) : valor;
   if (typeof text !== 'string') return undefined;
-  const match = VALOR.exec(text.trim());
+  const match = VALOR.exec(text);
   if (!match) return undefined;
   const cents = Number(match[1]) * 100 + Number((match[2] ?? '').padEnd(2, '0'));
   return Number.isSafeInteger(cents) && cents > 0 ? cents : undefined;
