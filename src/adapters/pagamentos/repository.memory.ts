@@ -13,6 +13,7 @@ import type {
   AdminRecadoRow,
   ClaimPixCobrancaProviderReadByTxidInput,
   ClaimPixCobrancaReconciliationCandidatesInput,
+  ConciliacaoExtratoPix,
   MuralRecadoProjection,
   PagamentoProviderProjection,
   PagamentoRepository,
@@ -42,6 +43,7 @@ export class PagamentoRepositoryMemory implements PagamentoRepository {
   private readonly mensagemLidaEmByIdPagamento = new Map<IdPagamento, Date>();
   /** Operational lease state; deliberately kept outside the aggregate. */
   private readonly pixReconciliacaoClaimedUntilByIdPagamento = new Map<IdPagamento, Date>();
+  private readonly conciliacoesExtrato = new Map<IdPagamento, ConciliacaoExtratoPix>();
 
   async save(pagamento: Pagamento): Promise<void> {
     return tracer.startActiveSpan('db.pagamentos.save', async (span) => {
@@ -194,6 +196,7 @@ export class PagamentoRepositoryMemory implements PagamentoRepository {
   async updateIfStatusIn(
     pagamento: Pagamento,
     expectedStatuses: readonly StatusPagamento[],
+    conciliacaoExtrato?: ConciliacaoExtratoPix,
   ): Promise<Pagamento | undefined> {
     // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: atomic lifecycle CAS validates and merges independent monotonic projections
     return tracer.startActiveSpan('db.pagamentos.updateIfStatusIn', async (span) => {
@@ -246,6 +249,15 @@ export class PagamentoRepositoryMemory implements PagamentoRepository {
               pagamento.intencao.balanceTransactionAvailableOn,
           },
         };
+        if (conciliacaoExtrato !== undefined) {
+          if (
+            conciliacaoExtrato.idPagamento !== pagamento.id ||
+            this.conciliacoesExtrato.has(pagamento.id)
+          ) {
+            throw new Error('conciliacao_extrato_invalida');
+          }
+          this.conciliacoesExtrato.set(pagamento.id, conciliacaoExtrato);
+        }
         this.pagamentos.set(pagamento.id, updated);
         span.setStatus({ code: SpanStatusCode.OK });
         return updated;
@@ -253,6 +265,24 @@ export class PagamentoRepositoryMemory implements PagamentoRepository {
         span.recordException(error as Error);
         span.setStatus({ code: SpanStatusCode.ERROR });
         throw error;
+      } finally {
+        span.end();
+      }
+    });
+  }
+
+  async findConciliacaoExtratoPix(
+    idPagamento: IdPagamento,
+  ): Promise<ConciliacaoExtratoPix | undefined> {
+    return tracer.startActiveSpan('db.pix_extrato_conciliacoes.findByIdPagamento', async (span) => {
+      span.setAttributes({
+        ...DB_ATTRS,
+        'db.operation.name': 'SELECT',
+        'db.collection.name': 'pix_extrato_conciliacoes',
+      });
+      try {
+        span.setStatus({ code: SpanStatusCode.OK });
+        return this.conciliacoesExtrato.get(idPagamento);
       } finally {
         span.end();
       }

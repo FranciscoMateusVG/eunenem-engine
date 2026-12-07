@@ -78,6 +78,26 @@ export interface PixCobrancaReconciliationCandidate {
   readonly expiraEm: Date;
 }
 
+/**
+ * aperture-s7njl — audit row of an approval proven by the Inter statement
+ * (extrato) instead of GET /cob. Written in the SAME transaction as the
+ * winning lifecycle CAS, so it exists iff that approval happened (one per
+ * payment). `origem='admin'` rows carry the operator who clicked
+ * "Conciliar com extrato"; reconciler rows carry no actor.
+ */
+export interface ConciliacaoExtratoPix {
+  readonly idPagamento: IdPagamento;
+  readonly txid: string;
+  readonly e2eId: string;
+  readonly valorCents: number;
+  readonly creditadoEm: Date;
+  readonly origem: 'reconciliador' | 'admin';
+  readonly statusAnterior: StatusPagamento;
+  readonly atorIdUsuario: string | null;
+  readonly atorEmail: string | null;
+  readonly conciliadoEm: Date;
+}
+
 export interface ClaimPixCobrancaReconciliationCandidatesInput {
   readonly now: Date;
   readonly leaseUntil: Date;
@@ -153,7 +173,14 @@ export interface PagamentoRepository {
   updateIfStatusIn(
     pagamento: Pagamento,
     expectedStatuses: readonly StatusPagamento[],
+    /**
+     * aperture-s7njl — when given, persisted atomically with the CAS winner
+     * (and never by a loser). Its `idPagamento` must equal `pagamento.id`.
+     */
+    conciliacaoExtrato?: ConciliacaoExtratoPix,
   ): Promise<Pagamento | undefined>;
+  /** aperture-s7njl — the statement-conciliation audit row, if any. */
+  findConciliacaoExtratoPix(idPagamento: IdPagamento): Promise<ConciliacaoExtratoPix | undefined>;
   /**
    * Atomically binds a deterministic Banco Inter txid to a local PIX payment
    * and claims the shared provider-read lease. Pending/processing payments are

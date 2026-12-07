@@ -25,6 +25,7 @@ import type {
   AdminRecadoRow,
   ClaimPixCobrancaProviderReadByTxidInput,
   ClaimPixCobrancaReconciliationCandidatesInput,
+  ConciliacaoExtratoPix,
   MuralRecadoProjection,
   PagamentoProviderProjection,
   PagamentoRepository,
@@ -340,6 +341,7 @@ export class PagamentoRepositoryPostgres implements PagamentoRepository {
   async updateIfStatusIn(
     pagamento: Pagamento,
     expectedStatuses: readonly StatusPagamento[],
+    conciliacaoExtrato?: ConciliacaoExtratoPix,
   ): Promise<Pagamento | undefined> {
     return tracer.startActiveSpan('db.pagamentos.updateIfStatusIn', async (span) => {
       span.setAttributes({ ...DB_ATTRS, 'db.operation.name': 'UPDATE' });
@@ -406,18 +408,39 @@ export class PagamentoRepositoryPostgres implements PagamentoRepository {
           ) {
             span.addEvent('provider_projection.available_on_mismatch');
           }
-          return (
-            trx
-              .updateTable('pagamentos')
-              // Operational lease and contributor columns are intentionally
-              // omitted. Provider facts are canonical-first monotonic merges.
-              // biome-ignore lint/suspicious/noExplicitAny: kysely Updateable brand vs plain row object
-              .set(providerAwareLifecycleRow as any)
-              .where('id', '=', pagamento.id)
-              .where('status', 'in', expectedStatuses)
-              .returningAll()
-              .executeTakeFirst()
-          );
+          const updated = await trx
+            .updateTable('pagamentos')
+            // Operational lease and contributor columns are intentionally
+            // omitted. Provider facts are canonical-first monotonic merges.
+            // biome-ignore lint/suspicious/noExplicitAny: kysely Updateable brand vs plain row object
+            .set(providerAwareLifecycleRow as any)
+            .where('id', '=', pagamento.id)
+            .where('status', 'in', expectedStatuses)
+            .returningAll()
+            .executeTakeFirst();
+          if (updated && conciliacaoExtrato !== undefined) {
+            if (conciliacaoExtrato.idPagamento !== pagamento.id) {
+              throw new Error('conciliacao_extrato_invalida');
+            }
+            // aperture-s7njl — same transaction as the CAS winner; the PK on
+            // id_pagamento makes a second statement approval impossible.
+            await trx
+              .insertInto('pix_extrato_conciliacoes')
+              .values({
+                id_pagamento: conciliacaoExtrato.idPagamento,
+                txid: conciliacaoExtrato.txid,
+                e2e_id: conciliacaoExtrato.e2eId,
+                valor_cents: conciliacaoExtrato.valorCents,
+                creditado_em: conciliacaoExtrato.creditadoEm,
+                origem: conciliacaoExtrato.origem,
+                status_anterior: conciliacaoExtrato.statusAnterior,
+                ator_id_usuario: conciliacaoExtrato.atorIdUsuario,
+                ator_email: conciliacaoExtrato.atorEmail,
+                conciliado_em: conciliacaoExtrato.conciliadoEm,
+              })
+              .execute();
+          }
+          return updated;
         });
         span.setStatus({ code: SpanStatusCode.OK });
         if (!result) return undefined;
@@ -495,6 +518,45 @@ export class PagamentoRepositoryPostgres implements PagamentoRepository {
         }
       },
     );
+  }
+
+  async findConciliacaoExtratoPix(
+    idPagamento: IdPagamento,
+  ): Promise<ConciliacaoExtratoPix | undefined> {
+    return tracer.startActiveSpan('db.pix_extrato_conciliacoes.findByIdPagamento', async (span) => {
+      span.setAttributes({
+        ...DB_ATTRS,
+        'db.operation.name': 'SELECT',
+        'db.collection.name': 'pix_extrato_conciliacoes',
+      });
+      try {
+        const row = await this.db
+          .selectFrom('pix_extrato_conciliacoes')
+          .selectAll()
+          .where('id_pagamento', '=', idPagamento)
+          .executeTakeFirst();
+        span.setStatus({ code: SpanStatusCode.OK });
+        if (!row) return undefined;
+        return {
+          idPagamento: row.id_pagamento as IdPagamento,
+          txid: row.txid,
+          e2eId: row.e2e_id,
+          valorCents: Number(row.valor_cents),
+          creditadoEm: new Date(row.creditado_em),
+          origem: row.origem as ConciliacaoExtratoPix['origem'],
+          statusAnterior: row.status_anterior as StatusPagamento,
+          atorIdUsuario: row.ator_id_usuario,
+          atorEmail: row.ator_email,
+          conciliadoEm: new Date(row.conciliado_em),
+        };
+      } catch (error: unknown) {
+        span.recordException(error as Error);
+        span.setStatus({ code: SpanStatusCode.ERROR });
+        throw error;
+      } finally {
+        span.end();
+      }
+    });
   }
 
   async claimPixCobrancaReconciliationCandidates(

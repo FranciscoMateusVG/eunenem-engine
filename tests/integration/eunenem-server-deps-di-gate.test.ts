@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildServerDeps, loadEnv } from '../../apps/eunenem-server/server/auth/setup.js';
 import { __resetStripeForTests } from '../../apps/eunenem-server/src/lib/stripe/stripe.js';
+import { PixExtratoReaderInter } from '../../src/adapters/pagamentos/pix-extrato-reader.inter.js';
 import {
   CatalogoAdminAuditPostgres,
   CatalogoRepositoryPostgres,
@@ -384,6 +385,14 @@ describe('eunenem-server PIX cobrança rail DI gate (aperture-18j3j)', () => {
       INTER_COB_CERT_BASE64: B64('DUMMY-COB-CERT-PEM'),
       INTER_COB_KEY_BASE64: B64('DUMMY-COB-KEY-PEM'),
       INTER_COB_PIX_KEY: 'chave-pix-recebimento@eunenem.com',
+      // aperture-s7njl — the banking credential set (extrato.read) the
+      // statement reader needs wherever the real cob adapter is bound.
+      INTER_BASE_URL: 'https://cdpj.partners.bancointer.com.br',
+      INTER_CLIENT_ID: 'cid',
+      INTER_CLIENT_SECRET: 'csecret',
+      INTER_SCOPE: 'pagamento-pix.write extrato.read',
+      INTER_CERT_BASE64: B64('DUMMY-CERT-PEM'),
+      INTER_KEY_BASE64: B64('DUMMY-KEY-PEM'),
       ...overrides,
     } as NodeJS.ProcessEnv;
   }
@@ -702,6 +711,8 @@ describe('eunenem-server PIX cobrança rail DI gate (aperture-18j3j)', () => {
     try {
       expect(deps.pixCobrancaProvider).toBeInstanceOf(PixCobrancaProviderInter);
       expect(deps.pixCobrancaProvider).not.toBeInstanceOf(PixCobrancaProviderFake);
+      // aperture-s7njl — the real statement reader rides along.
+      expect(deps.pixExtratoReader).toBeInstanceOf(PixExtratoReaderInter);
     } finally {
       void deps.db.destroy();
       if (original === undefined) {
@@ -710,6 +721,38 @@ describe('eunenem-server PIX cobrança rail DI gate (aperture-18j3j)', () => {
         process.env.STRIPE_SECRET_KEY = original;
       }
       __resetStripeForTests();
+    }
+  });
+
+  it.each([
+    'INTER_BASE_URL',
+    'INTER_CLIENT_ID',
+    'INTER_CLIENT_SECRET',
+    'INTER_CERT_BASE64',
+    'INTER_KEY_BASE64',
+  ])('aperture-s7njl: real cob adapter without %s → boot refuses (no statement reader)', (cred) => {
+    const original = process.env.STRIPE_SECRET_KEY;
+    process.env.STRIPE_SECRET_KEY = 'sk_live_dummy';
+    __resetStripeForTests();
+    try {
+      const env = loadEnv(prodEnv(interCobEnv({ NODE_ENV: 'production', [cred]: '' })));
+      expect(() => buildServerDeps(env)).toThrow(new RegExp(`aperture-s7njl.*${cred}`));
+    } finally {
+      if (original === undefined) {
+        delete process.env.STRIPE_SECRET_KEY;
+      } else {
+        process.env.STRIPE_SECRET_KEY = original;
+      }
+      __resetStripeForTests();
+    }
+  });
+
+  it('aperture-s7njl: fake cob composition binds no statement reader', () => {
+    const deps = buildServerDeps(loadEnv({ ...baseEnv(), COBRANCA_PIX_PROVIDER: 'fake' }));
+    try {
+      expect(deps.pixExtratoReader).toBeNull();
+    } finally {
+      void deps.db.destroy();
     }
   });
 

@@ -58,3 +58,32 @@ export function useDevolucaoStatus(idPagamento: string, opts: { enabled?: boolea
     },
   );
 }
+
+/** Result of admin.pagamentos.conciliarComExtrato (one row per payment). */
+export type ConciliarComExtratoResult = AdminOutputs["pagamentos"]["conciliarComExtrato"];
+
+/**
+ * aperture-s7njl — "Conciliar com extrato". Every safety rule (eligibility,
+ * the server-side Inter statement read, the rejeitado→aprovado CAS and the
+ * audit row) lives in the conciliarPagamentosPixComExtrato use case; the hook
+ * only sends the payment id and refreshes every read that renders status.
+ */
+export function useConciliarComExtrato() {
+  const utils = trpc.useUtils();
+  return trpc.admin.pagamentos.conciliarComExtrato.useMutation({
+    onSuccess: () => {
+      void utils.admin.pagamentos.listByContribuicao.invalidate();
+      void utils.admin.pagamentos.listByCampanha.invalidate();
+      void utils.admin.pagamentos.findById.invalidate();
+      void utils.admin.pagamentos.conciliacaoExtrato.invalidate();
+    },
+  });
+}
+
+/** The statement-conciliation audit row (null when none). */
+export function useConciliacaoExtrato(idPagamento: string, opts: { enabled?: boolean } = {}) {
+  return trpc.admin.pagamentos.conciliacaoExtrato.useQuery(
+    { idPagamento },
+    { enabled: opts.enabled ?? true, staleTime: 30_000 },
+  );
+}

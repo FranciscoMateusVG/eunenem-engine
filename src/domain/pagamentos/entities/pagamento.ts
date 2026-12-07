@@ -409,6 +409,69 @@ export function aprovarPagamentoPendente(
   };
 }
 
+/**
+ * aperture-s7njl — `statusBruto` values of a rejection the bank statement may
+ * overturn: the reconciler turned an expired ATIVA cob into `rejeitado`
+ * (incident 07/12: Inter's GET /cob kept answering ATIVA for a PAID cob).
+ * REMOVIDA and every Stripe/card rejection are deliberately excluded.
+ */
+export const STATUS_BRUTO_REJEICAO_RECUPERAVEL_POR_EXTRATO = [
+  'ATIVA_EXPIRADA',
+  'ATIVA_EXPIRADA_EXTRATO_INCONCLUSIVO',
+] as const;
+
+/** `statusBruto` of a settlement proven by an Inter statement credit. */
+export const STATUS_BRUTO_CREDITO_EXTRATO = 'EXTRATO_CREDITO';
+
+/**
+ * The ONLY way out of `rejeitado`: an Inter PIX payment the reconciler
+ * rejected because its cob was still ATIVA after expiry.
+ */
+export function podeRecuperarPagamentoRejeitadoPorExtrato(pagamento: Pagamento): boolean {
+  const transacao = pagamento.transacaoExterna;
+  return (
+    pagamento.status === 'rejeitado' &&
+    pagamento.intencao.metodo === 'pix' &&
+    transacao?.provedor === 'inter' &&
+    transacao.status === 'rejeitado' &&
+    (STATUS_BRUTO_REJEICAO_RECUPERAVEL_POR_EXTRATO as readonly string[]).includes(
+      transacao.statusBruto ?? '',
+    )
+  );
+}
+
+/**
+ * `rejeitado → aprovado`, strictly for {@link podeRecuperarPagamentoRejeitadoPorExtrato}
+ * and strictly from a statement-credit transaction of the exact amount.
+ */
+export function recuperarPagamentoRejeitadoPorExtrato(
+  pagamento: Pagamento,
+  transacao: TransacaoExterna,
+  atualizadoEm: Date,
+): Pagamento {
+  if (!podeRecuperarPagamentoRejeitadoPorExtrato(pagamento)) {
+    throw new Error(
+      `Pagamento "${pagamento.id}" nao pode ser recuperado por extrato a partir do status "${pagamento.status}".`,
+    );
+  }
+  if (
+    transacao.status !== 'aprovado' ||
+    transacao.provedor !== 'inter' ||
+    transacao.statusBruto !== STATUS_BRUTO_CREDITO_EXTRATO
+  ) {
+    throw new Error('Recuperacao por extrato exige credito do extrato Inter aprovado.');
+  }
+  if (transacao.amountCents !== pagamento.intencao.composicaoValoresAggregate.totalPaidCents) {
+    throw new Error('Valor da transacao externa deve ser igual ao valor do pagamento.');
+  }
+  return {
+    ...pagamento,
+    status: 'aprovado',
+    transacaoExterna: transacao,
+    atualizadoEm,
+  };
+}
+
 export function rejeitarPagamentoPendente(
   pagamento: Pagamento,
   transacao: TransacaoExterna,

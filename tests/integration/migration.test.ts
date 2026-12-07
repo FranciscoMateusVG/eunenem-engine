@@ -491,6 +491,20 @@ describe('Migration round-trip', () => {
         }>`SELECT count(*)::int AS n FROM pg_indexes WHERE indexname = ${nome}`.execute(db)
       ).rows[0]?.n === 1;
 
+    // 087 pix_extrato_conciliacoes (aperture-s7njl): new audit table, down drops only it.
+    const tabelaConciliacoes = async () =>
+      (
+        await sql<{
+          name: string | null;
+        }>`SELECT to_regclass('pix_extrato_conciliacoes')::text AS name`.execute(db)
+      ).rows[0]?.name ?? null;
+    expect(await tabelaConciliacoes()).toBe('pix_extrato_conciliacoes');
+    expect(await indice('pix_extrato_conciliacoes_e2e_uniq')).toBe(true);
+    expect((await migrator.migrateDown()).error).toBeUndefined();
+    expect(await tabelaConciliacoes()).toBeNull();
+    expect(await indice('pix_extrato_conciliacoes_e2e_uniq')).toBe(false);
+    expect(await listTableNames(db)).toContain('pagamentos');
+
     // 086 legado_* gift / e-mail / aguardando columns (aperture-2ttnw): additive, down drops only them.
     const temColuna = async (tabela: string, nome: string) =>
       (await getColumn(db, tabela, nome)) !== undefined;

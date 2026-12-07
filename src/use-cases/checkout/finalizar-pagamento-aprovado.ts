@@ -22,6 +22,7 @@ import type { Observability } from '../../observability/observability.js';
 import {
   aprovarPagamento,
   aprovarPagamentoComTransacaoVerificada,
+  type ConciliacaoExtratoAprovacao,
   type PixReceiptNotifier,
 } from '../pagamentos/aprovar-pagamento.js';
 import { registrarEfeitosFinanceirosPagamentoAprovado } from '../pagamentos/financeiro/registrar-efeitos-financeiros-pagamento-aprovado.js';
@@ -74,6 +75,8 @@ export type FinalizarPagamentoAprovadoComTransacaoVerificadaDeps = Omit<
 export interface FinalizarPagamentoAprovadoComTransacaoVerificadaInput
   extends FinalizarPagamentoAprovadoInput {
   readonly transacao: TransacaoExterna;
+  /** aperture-s7njl — statement-proven settlement; see aprovarPagamentoComTransacaoVerificada. */
+  readonly conciliacaoExtrato?: ConciliacaoExtratoAprovacao;
 }
 
 /**
@@ -147,7 +150,11 @@ export async function finalizarPagamentoAprovadoComTransacaoVerificada(
           observability: deps.observability,
           ...(deps.pixReceiptNotifier ? { pixReceiptNotifier: deps.pixReceiptNotifier } : {}),
         },
-        { idPagamento, transacao },
+        {
+          idPagamento,
+          transacao,
+          ...(input.conciliacaoExtrato ? { conciliacaoExtrato: input.conciliacaoExtrato } : {}),
+        },
       ),
     (pagamento) => {
       const existente = pagamento.transacaoExterna;
@@ -163,6 +170,9 @@ export async function finalizarPagamentoAprovadoComTransacaoVerificada(
         );
       }
     },
+    // aperture-s7njl — only the admin statement recovery may start from
+    // `rejeitado`; the approval CAS re-checks recoverability in the domain.
+    input.conciliacaoExtrato?.origem === 'admin',
   );
 }
 
@@ -171,6 +181,7 @@ async function finalizarPagamentoAprovadoInterno(
   input: FinalizarPagamentoAprovadoInput,
   aprovar: (idPagamento: string) => Promise<Pagamento>,
   validarRepeticao: (pagamento: Pagamento) => void = validarRepeticaoSemRestricoes,
+  permitirOrigemRejeitado = false,
 ): Promise<FinalizarPagamentoAprovadoResult> {
   const {
     pagamentoRepository,
@@ -225,7 +236,8 @@ async function finalizarPagamentoAprovadoInterno(
       } else if (
         refreshed &&
         refreshed.status !== 'pendente' &&
-        refreshed.status !== 'processing'
+        refreshed.status !== 'processing' &&
+        !(permitirOrigemRejeitado && refreshed.status === 'rejeitado')
       ) {
         throw new PagamentoTransicaoStatusInvalidaError(refreshed.id, refreshed.status, 'aprovado');
       } else {
