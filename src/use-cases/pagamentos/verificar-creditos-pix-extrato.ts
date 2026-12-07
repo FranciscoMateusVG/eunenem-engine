@@ -120,17 +120,38 @@ export async function verificarCreditosPixNoExtrato(
 
   for (const janela of janelas) {
     const necessaria = faixaDaJanela(janela, hoje, ateHoje);
-    const cobertura = movimentosPorFaixa.find(
-      ({ faixa }) => faixa.inicio <= necessaria.inicio && necessaria.fim <= faixa.fim,
-    );
+    const movimentos = movimentosCobrindo(necessaria, movimentosPorFaixa);
     porTxid.set(
       janela.txid,
-      cobertura
-        ? classificar(janela, cobertura.movimentos)
+      movimentos
+        ? classificar(janela, movimentos)
         : { tipo: 'inconclusivo', motivo: 'extrato_indisponivel' },
     );
   }
   return { porTxid, consultas, falha };
+}
+
+/**
+ * The movements of every successfully read range that together cover EVERY
+ * day of `necessaria` (a long window spans several ≤31-day chunks), or null
+ * when any day is uncovered (a chunk failed or was never read).
+ */
+function movimentosCobrindo(
+  necessaria: FaixaDias,
+  lidas: ReadonlyArray<{
+    readonly faixa: FaixaDias;
+    readonly movimentos: readonly MovimentoPixExtrato[];
+  }>,
+): MovimentoPixExtrato[] | null {
+  const movimentos: MovimentoPixExtrato[] = [];
+  let dia = necessaria.inicio;
+  while (dia <= necessaria.fim) {
+    const lida = lidas.find(({ faixa }) => faixa.inicio <= dia && dia <= faixa.fim);
+    if (!lida) return null;
+    movimentos.push(...lida.movimentos);
+    dia = somarDias(lida.faixa.fim, 1);
+  }
+  return movimentos;
 }
 
 function classificar(
@@ -269,7 +290,24 @@ export function faixasDeConsulta(
     }
     faixas.push(faixa);
   }
-  return faixas;
+  return faixas.flatMap(dividirEmBlocos);
+}
+
+/** Splits a range into consecutive chunks of at most MAX_DIAS_POR_CONSULTA days. */
+function dividirEmBlocos(faixa: FaixaDias): FaixaDias[] {
+  const blocos: FaixaDias[] = [];
+  let inicio = faixa.inicio;
+  while (inicio <= faixa.fim) {
+    const fimBloco = somarDias(inicio, MAX_DIAS_POR_CONSULTA - 1);
+    const fim = fimBloco < faixa.fim ? fimBloco : faixa.fim;
+    blocos.push({ inicio, fim });
+    inicio = somarDias(fim, 1);
+  }
+  return blocos;
+}
+
+function somarDias(dia: string, dias: number): string {
+  return new Date(Date.parse(`${dia}T00:00:00Z`) + dias * DIA_MS).toISOString().slice(0, 10);
 }
 
 function diasEntre(inicio: string, fim: string): number {

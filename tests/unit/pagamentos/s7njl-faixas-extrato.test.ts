@@ -44,6 +44,25 @@ describe('faixasDeConsulta', () => {
     expect(faixas).toEqual([{ inicio: '2026-11-13', fim: '2026-12-07' }]);
   });
 
+  it('a single window longer than 31 days (ateHoje) is split into contiguous chunks', () => {
+    const faixas = faixasDeConsulta(
+      [janela('2026-09-01T15:00:00Z', '2026-09-01T15:10:00Z')],
+      '2026-12-07',
+      true,
+    );
+    expect(faixas).toEqual([
+      { inicio: '2026-09-01', fim: '2026-10-01' },
+      { inicio: '2026-10-02', fim: '2026-11-01' },
+      { inicio: '2026-11-02', fim: '2026-12-02' },
+      { inicio: '2026-12-03', fim: '2026-12-07' },
+    ]);
+    for (const { inicio, fim } of faixas) {
+      const dias =
+        (Date.parse(`${fim}T00:00:00Z`) - Date.parse(`${inicio}T00:00:00Z`)) / 86_400_000 + 1;
+      expect(dias).toBeLessThanOrEqual(MAX_DIAS_POR_CONSULTA);
+    }
+  });
+
   it(`never exceeds ${MAX_DIAS_POR_CONSULTA} days per query`, () => {
     const faixas = faixasDeConsulta(
       [

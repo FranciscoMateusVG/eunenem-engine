@@ -69,6 +69,8 @@ let cobStatus = new Map<string, 'ATIVA' | 'REMOVIDA_PELO_PSP'>();
 let extratoLinhas: unknown[] = [];
 /** When set, the statement is served as these pages instead of extratoLinhas. */
 let paginas: unknown[][] | null = null;
+/** When set, statement chunks whose dataInicio is on/after this day fail (500). */
+let falharBlocoAPartirDe: string | null = null;
 
 function e2eFor(seed: string): string {
   return `E00416968202612071256${seed}`.padEnd(32, '0').slice(0, 32);
@@ -131,24 +133,37 @@ function reply(path: string, res: import('node:http').ServerResponse): true {
       case 'timeout':
         setTimeout(() => send(200, { ultimaPagina: true, transacoes: extratoLinhas }), 1_000);
         return true;
-      case 'ok': {
-        if (paginas) {
-          const pagina = Number(new URL(path, origin).searchParams.get('pagina'));
-          return send(200, {
-            totalPaginas: paginas.length,
-            ultimaPagina: pagina === paginas.length - 1,
-            transacoes: paginas[pagina] ?? [],
-          });
-        }
-        return send(200, {
-          totalPaginas: 1,
-          ultimaPagina: true,
-          transacoes: extratoLinhas,
-        });
-      }
+      case 'ok':
+        return extratoOk(path, send);
     }
   }
   return send(404, {});
+}
+
+function extratoOk(path: string, send: (status: number, body: unknown) => true): true {
+  const query = new URL(path, origin).searchParams;
+  if (paginas) {
+    const pagina = Number(query.get('pagina'));
+    return send(200, {
+      totalPaginas: paginas.length,
+      ultimaPagina: pagina === paginas.length - 1,
+      transacoes: paginas[pagina] ?? [],
+    });
+  }
+  // Like Inter: only movements booked inside [dataInicio, dataFim].
+  const inicio = query.get('dataInicio') ?? '';
+  const fim = query.get('dataFim') ?? '';
+  if (falharBlocoAPartirDe !== null && inicio >= falharBlocoAPartirDe) {
+    return send(500, { title: 'Internal Server Error' });
+  }
+  return send(200, {
+    totalPaginas: 1,
+    ultimaPagina: true,
+    transacoes: extratoLinhas.filter((linha) => {
+      const dia = (linha as { dataTransacao?: unknown }).dataTransacao;
+      return typeof dia !== 'string' || (inicio <= dia && dia <= fim);
+    }),
+  });
 }
 
 // Forwards the adapters' requests over real HTTP to the loopback fake. The
@@ -203,6 +218,7 @@ beforeEach(async () => {
   cobStatus = new Map();
   extratoLinhas = [];
   paginas = null;
+  falharBlocoAPartirDe = null;
 });
 
 function harness(clock: () => Date = () => AGORA, opts: { falhaLivroUmaVez?: boolean } = {}) {
@@ -265,14 +281,17 @@ function harness(clock: () => Date = () => AGORA, opts: { falhaLivroUmaVez?: boo
   };
 }
 
-async function seedCob(): Promise<{ id: string; txid: string }> {
+async function seedCob(
+  criadoEm: Date = CRIADO_EM,
+  expiraEm: Date = EXPIRA_EM,
+): Promise<{ id: string; txid: string }> {
   const id = randomUUID();
   const txid = id.replaceAll('-', '');
   const pagamento = makePagamento({
     id,
     externalRef: txid,
-    expiraEm: EXPIRA_EM,
-    criadoEm: CRIADO_EM,
+    expiraEm,
+    criadoEm,
     metodo: 'pix',
   });
   await seedPagamentoParents(testDb.db, pagamento);
@@ -697,6 +716,74 @@ describe('Conciliar com extrato: recovery of PIX payments rejected as ATIVA_EXPI
     expect(extratoCalls()).toHaveLength(1);
     expect(extratoCalls()[0]).toContain('dataInicio=2026-12-07');
     expect(extratoCalls()[0]).toContain('dataFim=2026-12-28');
+  });
+
+  describe('a case older than 31 days (09/01, recovered on 12/07) is walked in ≤31-day chunks', () => {
+    const CRIADO = new Date('2026-09-01T15:00:00.000Z');
+    const EXPIRA = new Date('2026-09-01T15:10:00.000Z');
+    async function rejeitadoAntigo() {
+      const cob = await seedCob(CRIADO, EXPIRA);
+      await harness(() => new Date('2026-09-01T16:00:00.000Z')).reconciliar();
+      await expect(repo.findById(cob.id)).resolves.toMatchObject({ status: 'rejeitado' });
+      calls = [];
+      return cob;
+    }
+    const credito = (txid: string, e2eId: string) =>
+      creditoLinha(txid, e2eId, {
+        dataInclusao: '2026-09-01 12:05:00',
+        dataTransacao: '2026-09-01',
+      });
+    const ranges = () =>
+      extratoCalls().map((path) => {
+        const q = new URL(path, origin).searchParams;
+        return [q.get('dataInicio'), q.get('dataFim')];
+      });
+
+    it('every chunk ≤31 days, contiguous through today; credit in the first → approved', async () => {
+      const { id, txid } = await rejeitadoAntigo();
+      extratoLinhas = [credito(txid, e2eFor('Q1'))];
+
+      await expect(harness().conciliar([id])).resolves.toMatchObject([{ resultado: 'aprovado' }]);
+      expect(ranges()).toEqual([
+        ['2026-09-01', '2026-10-01'],
+        ['2026-10-02', '2026-11-01'],
+        ['2026-11-02', '2026-12-02'],
+        ['2026-12-03', '2026-12-07'],
+      ]);
+    });
+
+    it('a reversal booked in the LAST chunk blocks approval', async () => {
+      const { id, txid } = await rejeitadoAntigo();
+      const e2eId = e2eFor('Q2');
+      extratoLinhas = [
+        credito(txid, e2eId),
+        {
+          ...creditoLinha('', e2eId, {
+            tipoOperacao: 'D',
+            dataInclusao: '2026-12-05 10:00:00',
+            dataTransacao: '2026-12-05',
+          }),
+          detalhes: { tipoDetalhe: 'DetalhePix', endToEndId: e2eId },
+        },
+      ];
+
+      await expect(harness().conciliar([id])).resolves.toEqual([
+        { idPagamento: id, resultado: 'inconclusivo', motivo: 'debito_relacionado' },
+      ]);
+      await expect(repo.findById(id)).resolves.toMatchObject({ status: 'rejeitado' });
+    });
+
+    it('the LAST chunk failing → inconclusive, even though the credit was already read', async () => {
+      const { id, txid } = await rejeitadoAntigo();
+      extratoLinhas = [credito(txid, e2eFor('Q3'))];
+      falharBlocoAPartirDe = '2026-12-03';
+
+      await expect(harness().conciliar([id])).resolves.toEqual([
+        { idPagamento: id, resultado: 'inconclusivo', motivo: 'extrato_indisponivel' },
+      ]);
+      await expect(repo.findById(id)).resolves.toMatchObject({ status: 'rejeitado' });
+      expect(extratoCalls()).toHaveLength(4);
+    });
   });
 
   it('rejected + no credit → stays rejected', async () => {
