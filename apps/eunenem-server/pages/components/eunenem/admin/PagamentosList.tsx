@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { EstornoBlock } from "@/components/eunenem/admin/EstornoBlock";
+import { ConciliarExtratoBlock } from "@/components/eunenem/admin/ConciliarExtratoBlock";
 import JsonViewer from "@/components/eunenem/admin/JsonViewer";
 import type { LancamentoRow } from "@/components/eunenem/admin/LancamentosBlock";
 import { PagamentoWebhookList } from "@/components/eunenem/admin/PagamentoWebhookList";
@@ -532,6 +533,9 @@ export function PagamentoCard({
           aprovado/estornado pagamentos; both provenances). Sits after the
           composição: money data first, money ACTION under it. */}
       <EstornoBlock pagamento={pagamento} />
+      {/* aperture-s7njl — "Conciliar com extrato" for Inter PIX payments
+          rejected as ATIVA_EXPIRADA, plus the statement-approval audit. */}
+      <ConciliarExtratoBlock pagamento={pagamento} />
       <ExpandToggle expanded={expanded} onToggle={() => setExpanded((v) => !v)} />
       {expanded && (
         <div className="space-y-3 border-t border-line pt-4">

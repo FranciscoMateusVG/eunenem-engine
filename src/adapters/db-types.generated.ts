@@ -686,6 +686,19 @@ export interface PixContestacoes {
   valor_cents: number;
 }
 
+export interface PixExtratoConciliacoes {
+  ator_email: string | null;
+  ator_id_usuario: string | null;
+  conciliado_em: Timestamp;
+  creditado_em: Timestamp;
+  e2e_id: string;
+  id_pagamento: string;
+  origem: string;
+  status_anterior: string;
+  txid: string;
+  valor_cents: Int8;
+}
+
 export interface ProviderFeeEvents {
   account_ref: string;
   amount_cents: Int8;
@@ -965,6 +978,7 @@ export interface DB {
   perfil_criadores: PerfilCriadores;
   pix_cobranca_devolucoes: PixCobrancaDevolucoes;
   pix_contestacoes: PixContestacoes;
+  pix_extrato_conciliacoes: PixExtratoConciliacoes;
   provider_fee_events: ProviderFeeEvents;
   provider_fee_inter_scans: ProviderFeeInterScans;
   provider_fee_sync: ProviderFeeSync;

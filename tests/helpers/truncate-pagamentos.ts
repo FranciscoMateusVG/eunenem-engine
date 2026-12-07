@@ -14,5 +14,7 @@ export async function truncatePagamentosTables(db: Database): Promise<void> {
   // Delete children first; the FK intentionally uses the default RESTRICT
   // semantics so payment history cannot disappear under a refund record.
   await db.deleteFrom('pix_cobranca_devolucoes').execute();
+  // aperture-s7njl — statement-conciliation audit rows reference pagamentos.
+  await db.deleteFrom('pix_extrato_conciliacoes').execute();
   await db.deleteFrom('pagamentos').execute();
 }

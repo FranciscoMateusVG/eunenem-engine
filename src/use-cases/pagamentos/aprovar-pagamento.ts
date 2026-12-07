@@ -3,12 +3,19 @@ import { SpanStatusCode } from '@opentelemetry/api';
 import type { PagamentoEventPublisher } from '../../adapters/pagamentos/event-publisher.js';
 import { PixCobrancaE2eIdSchema } from '../../adapters/pagamentos/pix-cobranca-devolucao-repository.js';
 import type { PagamentoProvider } from '../../adapters/pagamentos/provider.js';
-import type { PagamentoRepository } from '../../adapters/pagamentos/repository.js';
+import type {
+  ConciliacaoExtratoPix,
+  PagamentoRepository,
+} from '../../adapters/pagamentos/repository.js';
 import {
   aprovarPagamentoPendente,
   criarEventoPagamento,
   type Pagamento,
   podeAprovarPagamento,
+  podeRecuperarPagamentoRejeitadoPorExtrato,
+  recuperarPagamentoRejeitadoPorExtrato,
+  STATUS_BRUTO_CREDITO_EXTRATO,
+  type StatusPagamento,
   type TransacaoExterna,
   TransacaoExternaSchema,
 } from '../../domain/pagamentos/entities/pagamento.js';
@@ -52,9 +59,24 @@ export interface AprovarPagamentoComTransacaoVerificadaInput extends ComandoPaga
    * provider; it only applies the verified fact to our aggregate.
    */
   readonly transacao: TransacaoExterna;
+  /**
+   * aperture-s7njl — present only when `transacao` was proven by a credit in
+   * the Inter statement (extrato) read server-side by the caller. The audit
+   * row is persisted atomically with the CAS winner. `origem: 'admin'` is the
+   * ONLY input that lets a payment leave `rejeitado`, and only when the
+   * domain says that rejection is recoverable (expired-ATIVA Inter PIX).
+   */
+  readonly conciliacaoExtrato?: ConciliacaoExtratoAprovacao;
+}
+
+export interface ConciliacaoExtratoAprovacao {
+  readonly txid: string;
+  readonly origem: 'reconciliador' | 'admin';
+  readonly ator: { readonly idUsuario: string; readonly email: string } | null;
 }
 
 const STATUS_ORIGEM_VERIFICADA = ['pendente', 'processing'] as const;
+const STATUS_ORIGEM_RECUPERACAO_EXTRATO = ['rejeitado'] as const;
 
 /**
  * Aprova um pagamento a partir de uma transação externa simulada pelo provedor fake.
@@ -156,21 +178,24 @@ export async function aprovarPagamentoComTransacaoVerificada(
     validarRepeticaoVerificada(pagamento, transacao);
     return pagamento;
   }
-  if (!podeAprovarPagamento(pagamento)) {
-    throw new PagamentoTransicaoStatusInvalidaError(pagamento.id, pagamento.status, 'aprovado');
-  }
-
+  const conciliacao = input.conciliacaoExtrato;
+  const recuperacao = conciliacao?.origem === 'admin';
+  validarOrigemAprovacao(pagamento, recuperacao);
   validarTransacaoAprovada(pagamento, transacao);
+  if (conciliacao) validarConciliacaoExtrato(pagamento, transacao, conciliacao);
 
   const now = deps.clock();
   const aprovado = stampVerifiedProviderIdentity(
-    aprovarPagamentoPendente(pagamento, transacao, now),
+    recuperacao
+      ? recuperarPagamentoRejeitadoPorExtrato(pagamento, transacao, now)
+      : aprovarPagamentoPendente(pagamento, transacao, now),
     transacao,
     now,
   );
   const aprovacaoPersistida = await deps.pagamentoRepository.updateIfStatusIn(
     aprovado,
-    STATUS_ORIGEM_VERIFICADA,
+    recuperacao ? STATUS_ORIGEM_RECUPERACAO_EXTRATO : STATUS_ORIGEM_VERIFICADA,
+    conciliacao ? auditoriaConciliacao(pagamento, transacao, conciliacao, now) : undefined,
   );
 
   if (!aprovacaoPersistida) {
@@ -235,6 +260,55 @@ function validarTransacaoAprovada(pagamento: Pagamento, transacao: TransacaoExte
       pagamento.intencao.composicaoValoresAggregate.totalPaidCents,
       transacao.amountCents,
     );
+  }
+}
+
+/**
+ * aperture-s7njl — `rejeitado` is a valid origin ONLY for the admin statement
+ * recovery, and only when the domain says that rejection is recoverable.
+ */
+function validarOrigemAprovacao(pagamento: Pagamento, recuperacao: boolean): void {
+  const permitido = recuperacao
+    ? podeRecuperarPagamentoRejeitadoPorExtrato(pagamento)
+    : podeAprovarPagamento(pagamento);
+  if (!permitido) {
+    throw new PagamentoTransicaoStatusInvalidaError(pagamento.id, pagamento.status, 'aprovado');
+  }
+}
+
+function auditoriaConciliacao(
+  pagamento: Pagamento,
+  transacao: TransacaoExterna,
+  conciliacao: ConciliacaoExtratoAprovacao,
+  now: Date,
+): ConciliacaoExtratoPix {
+  return {
+    idPagamento: pagamento.id,
+    txid: conciliacao.txid,
+    e2eId: transacao.id,
+    valorCents: transacao.amountCents,
+    creditadoEm: transacao.criadaEm,
+    origem: conciliacao.origem,
+    statusAnterior: pagamento.status as StatusPagamento,
+    atorIdUsuario: conciliacao.ator?.idUsuario ?? null,
+    atorEmail: conciliacao.ator?.email ?? null,
+    conciliadoEm: now,
+  };
+}
+
+function validarConciliacaoExtrato(
+  pagamento: Pagamento,
+  transacao: TransacaoExterna,
+  conciliacao: ConciliacaoExtratoAprovacao,
+): void {
+  if (
+    transacao.provedor !== 'inter' ||
+    transacao.statusBruto !== STATUS_BRUTO_CREDITO_EXTRATO ||
+    pagamento.intencao.metodo !== 'pix' ||
+    pagamento.intencao.externalRef !== conciliacao.txid ||
+    (conciliacao.origem === 'admin') !== (conciliacao.ator !== null)
+  ) {
+    throw new PagamentosInputInvalidoError('conciliacao por extrato invalida');
   }
 }
 

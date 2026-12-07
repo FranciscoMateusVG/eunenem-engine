@@ -61,6 +61,8 @@ import {
   aprovarRepasseRecebedor,
   cancelarRepasseRecebedor,
   type CatalogoAuditJsonObject,
+  CONCILIACAO_EXTRATO_LOTE_MAX,
+  conciliarPagamentosPixComExtrato,
   CatalogoConflictError,
   CatalogoInitialCampaignDefaultInvalidError,
   estornarPagamento,
@@ -2433,6 +2435,162 @@ const pagamentosRouter = t.router({
         }
         throw error;
       }
+    }),
+
+  /**
+   * aperture-s7njl — "Conciliar com extrato": recovers Inter PIX payments the
+   * reconciler rejected as ATIVA_EXPIRADA although the money arrived
+   * (incident 07/12). One id from the payment page, or up to
+   * CONCILIACAO_EXTRATO_LOTE_MAX ids for the audit of past cases.
+   *
+   * THIN WRAPPER: the request carries ONLY payment ids. Eligibility, the
+   * statement read (exact txid + amount + cob window, no ambiguity), the
+   * rejeitado→aprovado CAS and the audit row (who/when/E2E) all live in the
+   * conciliarPagamentosPixComExtrato use case. This layer adds the admin
+   * allowlist, the per-payment EuNeném tenant guard (same as estornar), and
+   * the authenticated operator as the audit actor — nothing typed by hand.
+   */
+  conciliarComExtrato: adminProcedure
+    .input(
+      z.object({
+        idsPagamento: z.array(z.string().uuid()).min(1).max(CONCILIACAO_EXTRATO_LOTE_MAX),
+      }),
+    )
+    .output(
+      z.object({
+        resultados: z.array(
+          z.object({
+            idPagamento: z.string(),
+            resultado: z.enum([
+              "aprovado",
+              "ja_aprovado",
+              "sem_credito",
+              "inconclusivo",
+              "inelegivel",
+              "nao_encontrado",
+              "falhou",
+              "proibido",
+            ]),
+            motivo: z.string().nullable(),
+            e2eId: z.string().nullable(),
+            creditadoEm: z.string().nullable(),
+          }),
+        ),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      const reader = ctx.deps.pixExtratoReader;
+      if (!reader) {
+        throw new TRPCError({ code: "PRECONDITION_FAILED", message: "extrato_nao_configurado" });
+      }
+      const ids = [...new Set(input.idsPagamento)];
+      const permitidos: string[] = [];
+      const negados = new Map<string, "nao_encontrado" | "proibido">();
+      for (const idPagamento of ids) {
+        try {
+          // Cross-platform guard BEFORE any provider/repository write.
+          await resolveAdminPagamentoContext(ctx, idPagamento);
+          permitidos.push(idPagamento);
+        } catch (error: unknown) {
+          if (error instanceof TRPCError && error.code === "NOT_FOUND") {
+            negados.set(idPagamento, "nao_encontrado");
+          } else if (error instanceof TRPCError && error.code === "FORBIDDEN") {
+            negados.set(idPagamento, "proibido");
+          } else {
+            throw error;
+          }
+        }
+      }
+      const resultados =
+        permitidos.length === 0
+          ? []
+          : await conciliarPagamentosPixComExtrato(
+              {
+                pagamentoRepository: ctx.deps.pagamentoRepository,
+                pagamentoEventPublisher: ctx.deps.pagamentoEventPublisher,
+                contribuicaoRepository: ctx.deps.contribuicaoRepository,
+                campanhaRepository: ctx.deps.campanhaRepository,
+                livroFinanceiroRepository: ctx.deps.livroFinanceiroRepository,
+                pixExtratoReader: reader,
+                clock: ctx.deps.clock,
+                observability: ctx.deps.observability,
+                pixReceiptNotifier: ctx.deps.pixReceiptNotifier,
+                lifecyclePaymentFinalized: ctx.deps.lifecyclePaymentFinalized,
+              },
+              {
+                idsPagamento: permitidos,
+                ator: { idUsuario: ctx.adminUsuario.id, email: ctx.adminUsuario.email },
+              },
+            );
+      const porId = new Map(resultados.map((r) => [r.idPagamento, r]));
+      return {
+        resultados: ids.map((idPagamento) => {
+          const negado = negados.get(idPagamento);
+          const r = porId.get(idPagamento);
+          if (negado || !r) {
+            return {
+              idPagamento,
+              resultado: negado ?? ("falhou" as const),
+              motivo: null,
+              e2eId: null,
+              creditadoEm: null,
+            };
+          }
+          return {
+            idPagamento,
+            resultado: r.resultado,
+            motivo:
+              r.resultado === "inconclusivo"
+                ? r.motivo
+                : r.resultado === "inelegivel"
+                  ? r.status
+                  : null,
+            e2eId: r.resultado === "aprovado" ? r.e2eId : null,
+            creditadoEm: r.resultado === "aprovado" ? r.creditadoEm.toISOString() : null,
+          };
+        }),
+      };
+    }),
+
+  /**
+   * aperture-s7njl — statement-conciliation audit row for the payment page:
+   * who approved it from the Inter statement, when, and with which E2E.
+   */
+  conciliacaoExtrato: adminProcedure
+    .input(z.object({ idPagamento: z.string().uuid() }))
+    .output(
+      z.object({
+        conciliacao: z
+          .object({
+            origem: z.enum(["reconciliador", "admin"]),
+            e2eId: z.string(),
+            valorCents: z.number(),
+            creditadoEm: z.string(),
+            statusAnterior: z.string(),
+            atorEmail: z.string().nullable(),
+            conciliadoEm: z.string(),
+          })
+          .nullable(),
+      }),
+    )
+    .query(async ({ ctx, input }) => {
+      await resolveAdminPagamentoContext(ctx, input.idPagamento);
+      const row = await ctx.deps.pagamentoRepository.findConciliacaoExtratoPix(
+        input.idPagamento as never,
+      );
+      return {
+        conciliacao: row
+          ? {
+              origem: row.origem,
+              e2eId: row.e2eId,
+              valorCents: row.valorCents,
+              creditadoEm: row.creditadoEm.toISOString(),
+              statusAnterior: row.statusAnterior,
+              atorEmail: row.atorEmail,
+              conciliadoEm: row.conciliadoEm.toISOString(),
+            }
+          : null,
+      };
     }),
 
   /**

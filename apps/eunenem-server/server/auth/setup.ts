@@ -1,6 +1,8 @@
 import { AdminTrafficReader } from '../admin-analytics-traffic.js';
 import { InterFeeSync } from '../../../../src/use-cases/pagamentos/inter-fee-sync.js';
 import { InterProcessingFeeReader } from '../../../../src/adapters/pagamentos/inter-processing-fee-reader.js';
+import type { PixExtratoReader } from '../../../../src/adapters/pagamentos/pix-extrato-reader.js';
+import { PixExtratoReaderInter } from '../../../../src/adapters/pagamentos/pix-extrato-reader.inter.js';
 import { ProviderFeeSync } from '../../../../src/use-cases/pagamentos/provider-fee-sync.js';
 import { StripeProcessingFeeReader } from '../../../../src/adapters/pagamentos/stripe-processing-fee-reader.js';
 import { LifecycleEmailService } from '../../../../src/use-cases/email/lifecycle-email.js';
@@ -244,6 +246,14 @@ export interface ServerDeps {
    * in-flight charges. `fake` stays deterministic for test composition.
    */
   readonly pixCobrancaProvider: PixCobrancaProvider;
+  /**
+   * aperture-s7njl — Inter statement reader (INTER_* banking credentials,
+   * extrato.read). Consulted by the PIX reconciler before rejecting an
+   * expired ATIVA cob and by admin "Conciliar com extrato". Bound wherever
+   * the real cob adapter is (boot fails without credentials); null in fake
+   * compositions.
+   */
+  readonly pixExtratoReader: PixExtratoReader | null;
   /**
    * aperture-kuw0o (B5): which PixCobrancaProvider binding is active —
    * the checkout saga routes metodo='pix' through the PIX-cobrança
@@ -1306,6 +1316,41 @@ export function buildServerDeps(
     pixCobrancaProvider = new PixCobrancaNaoConfigurado();
   }
 
+  // aperture-s7njl — Inter statement (extrato) reader for PIX-in evidence.
+  // Incident 07/12: GET /cob kept answering ATIVA for a PAID cob and the
+  // reconciler rejected it. Wherever the REAL cob adapter is bound, the
+  // reconciler and the admin "Conciliar com extrato" must be able to read the
+  // statement, so the banking credential set (INTER_*, extrato.read — the same
+  // account the fee reader scans) is required; fake compositions get null and
+  // keep the legacy behavior.
+  let pixExtratoReader: PixExtratoReader | null = null;
+  if (shouldBindInterCobrancaAdapter(env)) {
+    const faltando = (
+      [
+        'INTER_BASE_URL',
+        'INTER_CLIENT_ID',
+        'INTER_CLIENT_SECRET',
+        'INTER_CERT_BASE64',
+        'INTER_KEY_BASE64',
+      ] as const
+    ).filter((chave) => env[chave].trim() === '');
+    if (faltando.length > 0) {
+      throw new Error(
+        `aperture-s7njl: the real Inter cobrança adapter needs the Inter statement reader; missing ${faltando.join(', ')}`,
+      );
+    }
+    const contaCorrente = env.INTER_CONTA_CORRENTE.trim();
+    pixExtratoReader = new PixExtratoReaderInter({
+      baseUrl: env.INTER_BASE_URL,
+      clientId: env.INTER_CLIENT_ID,
+      clientSecret: env.INTER_CLIENT_SECRET,
+      scope: 'extrato.read',
+      certPem: Buffer.from(env.INTER_CERT_BASE64, 'base64').toString('utf8'),
+      keyPem: Buffer.from(env.INTER_KEY_BASE64, 'base64').toString('utf8'),
+      ...(contaCorrente !== '' ? { contaCorrente } : {}),
+    });
+  }
+
   const lifecycleEmailTokens = createLifecycleEmailTokens(env.BETTER_AUTH_SECRET);
   const lifecycleEmailPreferences = new LifecycleEmailPreferencesPostgres(db);
   const emailOrigin = new URL(env.BETTER_AUTH_URL).origin;
@@ -1399,6 +1444,7 @@ export function buildServerDeps(
     pagamentoEventPublisher,
     pixReceiptNotifier,
     pixCobrancaProvider,
+    pixExtratoReader,
     cobrancaPixProviderKind: env.COBRANCA_PIX_PROVIDER,
     pixCobrancaDevolucaoRepository,
     stripeRefundOperationRepository,
