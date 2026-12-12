@@ -73,6 +73,8 @@ export const E2E_SPEC_SAFETY = [
   { file: 'campanha-compartilhar.spec.ts', safety: 'non-payment' },
   { file: 'cross-user-denial.spec.ts', safety: 'non-payment' },
   { file: 'd3tlf-convidados-save-deadend.spec.ts', safety: 'non-payment' },
+  // Convite PNG download (mobile share/download + desktop); never moves money.
+  { file: 'fc1gz-convite-download-mobile.spec.ts', safety: 'non-payment' },
   { file: 'fblrt-fix-wave.spec.ts', safety: 'non-payment' },
   { file: 'g1wl4-islegacy-routing.spec.ts', safety: 'non-payment' },
   // Isolated ephemeral DB only; real auth with captured mail, no external send.

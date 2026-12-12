@@ -110,7 +110,7 @@ export function canShareConvitePreview(options: ShareConvitePreviewOptions): boo
   return true;
 }
 
-async function copyConviteLink(options: ShareConvitePreviewOptions): Promise<ConviteShareResult> {
+export async function copyConviteLink(options: ShareConvitePreviewOptions): Promise<ConviteShareResult> {
   const { origin = getDefaultConviteShareOrigin(), slug, idCampanha } = options;
   const url = buildConvitePreviewShareUrl(origin, slug, idCampanha);
 
