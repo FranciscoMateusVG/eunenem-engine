@@ -14,7 +14,8 @@ import {
   useSalvarConvite,
 } from "@/lib/convite";
 import { useCampanhaRota } from "@/lib/campanha-rota";
-import { shareConvitePreview } from "@/lib/convite-share";
+import { renderConvitePng, saveConvitePng } from "@/lib/convite-download";
+import { copyConviteLink, shareConvitePreview } from "@/lib/convite-share";
 import { useConviteBackgroundUpload } from "@/lib/conviteUpload";
 import { painelConvitePreviewHref, painelHref } from "@/lib/painelRoutes";
 import { sendEvent } from "@/lib/analytics";
@@ -352,6 +353,8 @@ function MobileConviteBodyConteudo({ slug }: PainelSectionBodyProps) {
       {previewExpanded && (
         <PreviewModal
           state={state}
+          shareSlug={publicOwnerSlug}
+          idCampanha={idCampanha}
           onClose={() => setPreviewExpanded(false)}
         />
       )}
@@ -363,9 +366,13 @@ function MobileConviteBodyConteudo({ slug }: PainelSectionBodyProps) {
 
 function PreviewModal({
   state,
+  shareSlug,
+  idCampanha,
   onClose,
 }: {
   state: ConviteState;
+  shareSlug: string | null | undefined;
+  idCampanha: string | null | undefined;
   onClose: () => void;
 }) {
   // Close on ESC for the rare keyboard-mobile case (Bluetooth keyboards
@@ -378,10 +385,69 @@ function PreviewModal({
     return () => document.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  // aperture-qa2m3 follow-up: real copy/download (desktop uses downloadConvitePng
-  // + shareConvitePreview) is out of scope here — still mock toasts.
-  const onCopy = () => toast.success("link copiado ♡ (mock)");
-  const onDownload = () => toast.success("baixando convite ♡ (mock)");
+  // aperture-fc1gz — "baixar" was a mock toast here, so phones never got a
+  // file. Render the PNG as soon as the preview opens (from an offscreen
+  // scale-1 copy, like desktop's StepPronto) so the tap can hand it straight
+  // to navigator.share — rendering inside the tap would burn Safari's
+  // transient activation before share() runs.
+  const captureRef = useRef<HTMLDivElement | null>(null);
+  const pngRef = useRef<Promise<Blob> | null>(null);
+  const [png, setPng] = useState<Blob | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    setPng(null);
+    const rendering = renderConvitePng({ node: captureRef.current, format: "story" });
+    pngRef.current = rendering;
+    rendering.then(
+      (blob) => {
+        if (alive) setPng(blob);
+      },
+      // Surfaced on tap (onDownload awaits the same promise); clearing the
+      // ref makes the next tap render again.
+      () => {
+        if (pngRef.current === rendering) pngRef.current = null;
+      },
+    );
+    return () => {
+      alive = false;
+    };
+  }, [state]);
+
+  const onCopy = async () => {
+    if (!shareSlug) return;
+    try {
+      await copyConviteLink({ slug: shareSlug, idCampanha });
+      toast.success("link do convite copiado ♡");
+    } catch (error) {
+      toast.error("não deu pra copiar o link", {
+        description: error instanceof Error ? error.message : "Tente de novo em instantes.",
+      });
+    }
+  };
+
+  const onDownload = async () => {
+    setIsSaving(true);
+    try {
+      // Still rendering (or it failed): wait for / retry the render. Safari may
+      // then refuse share(), and saveConvitePng falls back to a download.
+      const blob =
+        png ?? (await (pngRef.current ?? renderConvitePng({ node: captureRef.current })));
+      const result = await saveConvitePng({
+        blob,
+        displayName: state.babyName,
+        preferShare: true,
+      });
+      if (result === "downloaded") toast.success("convite baixado ♡");
+    } catch (error) {
+      toast.error("não deu pra baixar agora", {
+        description: error instanceof Error ? error.message : "Tente de novo em instantes.",
+      });
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
   return (
     <div
@@ -418,12 +484,39 @@ function PreviewModal({
       </div>
 
       <div className="mcv-modal-bar" onClick={(e) => e.stopPropagation()}>
-        <button type="button" className="mcv-modal-ghost" onClick={onCopy}>
+        <button
+          type="button"
+          className="mcv-modal-ghost"
+          onClick={() => void onCopy()}
+          disabled={!shareSlug}
+        >
           copiar link
         </button>
-        <button type="button" className="mcv-modal-primary" onClick={onDownload}>
-          baixar ↓
+        <button
+          type="button"
+          className="mcv-modal-primary"
+          onClick={() => void onDownload()}
+          disabled={isSaving}
+        >
+          {isSaving ? "baixando..." : png ? "baixar ↓" : "preparando..."}
         </button>
+      </div>
+
+      <div
+        aria-hidden="true"
+        style={{
+          position: "fixed",
+          left: -10000,
+          top: 0,
+          width: 400,
+          height: 600,
+          opacity: 0,
+          pointerEvents: "none",
+        }}
+      >
+        <div ref={captureRef}>
+          <InvitePreview state={state} format="story" fidelity="scrapbook" scale={1} />
+        </div>
       </div>
     </div>
   );
