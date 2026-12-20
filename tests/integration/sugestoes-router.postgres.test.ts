@@ -40,7 +40,7 @@ beforeAll(async () => {
       id_conta: randomUUID(),
       email,
       nome_exibicao: 'Pessoa Teste',
-      slug: `sugestao-${id}`,
+      slug: `sugestao-${id.slice(0, 8)}`,
     })
     .execute();
   authService.seedSession({

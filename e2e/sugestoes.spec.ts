@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
+import { createDatabase } from '../src/adapters/database.js';
 import { expect, test } from './fixtures.js';
 import { classifyTarget } from './target-classifier.js';
 
@@ -21,8 +23,20 @@ test('mobile suggestion → admin reads and marks it read', async ({
 }) => {
   const texto = `Sugestão de teste ${randomUUID()}`;
   await page.setViewportSize({ width: 390, height: 844 });
-  // Public page shares the footer; a signed-in account can submit here too.
-  const contexto = `/pagina/${seededData.slug}/c/${seededData.idCampanha}`;
+  const db = createDatabase(
+    process.env.E2E_DATABASE_URL ??
+      process.env.DATABASE_URL ??
+      'postgresql://frame:frame@localhost:54320/frame',
+  );
+  try {
+    await sql`UPDATE usuarios SET onboarding_concluido_em=now(), tutorial_completado_em=now() WHERE id=${seededData.session.userId}`.execute(
+      db,
+    );
+  } finally {
+    await db.destroy();
+  }
+  // The dashboard entry remains usable on a narrow screen.
+  const contexto = '/campanhas';
   await page.goto(contexto);
   await page.getByRole('button', { name: 'Enviar sugestão', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Caixinha de sugestões' });
