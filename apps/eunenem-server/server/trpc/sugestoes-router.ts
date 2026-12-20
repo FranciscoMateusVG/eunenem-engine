@@ -9,7 +9,8 @@ const t = initTRPC.context<TrpcContext>().create();
 
 // Store only local pathnames: no query strings, fragments, tokens or external URLs.
 export const sugestaoInput = z.object({
-  texto: z.string().trim().min(5, 'Escreva pelo menos 5 caracteres.').max(2000, 'Use até 2.000 caracteres.'),
+  texto: z.string().trim().min(5, 'Escreva pelo menos 5 caracteres.').max(2000, 'Use até 2.000 caracteres.')
+    .refine((texto) => Array.from(texto).length >= 5, 'Escreva pelo menos 5 caracteres.'),
   contexto: z.string().max(500).regex(/^\/(?!\/)[^?#\\\s]*$/),
 });
 

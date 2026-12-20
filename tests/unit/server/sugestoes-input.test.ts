@@ -8,7 +8,7 @@ describe('suggestion boundary validation', () => {
     ).toEqual({ texto: 'Minha ideia', contexto: '/painel/familia/c/lista' });
   });
   it('rejects empty, short and oversized text', () => {
-    for (const texto of ['', '     ', 'ideia'.slice(0, 4), 'x'.repeat(2001)]) {
+    for (const texto of ['', '     ', 'ideia'.slice(0, 4), 'x'.repeat(2001), '😀😀😀']) {
       expect(sugestaoInput.safeParse({ texto, contexto: '/' }).success).toBe(false);
     }
   });

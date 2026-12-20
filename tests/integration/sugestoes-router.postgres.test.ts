@@ -11,6 +11,7 @@ import { createTestDatabase, type TestDatabase } from '../helpers/test-db.js';
 let rig: TestDatabase;
 const id = randomUUID();
 const token = randomUUID();
+const otherUserId = randomUUID();
 const email = `sugestao-${id}@example.com`;
 const authService = new AuthServiceMemoria();
 
@@ -51,7 +52,7 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   if (rig) {
-    await rig.db.deleteFrom('usuarios').where('id', '=', id).execute();
+    await rig.db.deleteFrom('usuarios').where('id', 'in', [id, otherUserId]).execute();
     await rig.db.deleteFrom('rate_limit').where('key', '=', `sugestoes:usuario:${id}`).execute();
     await rig.teardown();
   }
@@ -71,6 +72,46 @@ describe('suggestions — real router, session adapter and Postgres', () => {
         code,
       });
     }
+  });
+  it('rejects short Unicode text cleanly and hides suggestions from another platform', async () => {
+    await expect(
+      caller().sugestoes.enviar({ texto: '😀😀😀', contexto: '/' }),
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await rig.db
+      .insertInto('usuarios')
+      .values({
+        id: otherUserId,
+        id_plataforma: randomUUID(),
+        id_conta: randomUUID(),
+        email: `other-${otherUserId}@example.com`,
+        nome_exibicao: 'Outra plataforma',
+        slug: `other-${otherUserId.slice(0, 8)}`,
+      })
+      .execute();
+    const otherSuggestionId = randomUUID();
+    await rig.db
+      .insertInto('sugestoes')
+      .values({
+        id: otherSuggestionId,
+        id_usuario: otherUserId,
+        texto: 'Outra plataforma',
+        contexto: '/',
+      })
+      .execute();
+    const admin = caller(true).admin.sugestoes;
+    expect((await admin.listar({})).itens.some((row) => row.id === otherSuggestionId)).toBe(false);
+    await expect(admin.marcarLida({ id: otherSuggestionId })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(
+      (
+        await rig.db
+          .selectFrom('sugestoes')
+          .select('lida_em')
+          .where('id', '=', otherSuggestionId)
+          .executeTakeFirstOrThrow()
+      ).lida_em,
+    ).toBeNull();
   });
   it('persists author/context/time, lists newest first, marks read idempotently, rate limits', async () => {
     const c = caller();

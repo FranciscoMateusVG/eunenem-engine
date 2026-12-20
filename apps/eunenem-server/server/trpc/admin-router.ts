@@ -5851,9 +5851,12 @@ export const adminRouter = t.router({
     }),
     marcarLida: adminProcedure.input(z.object({ id: z.string().uuid() })).mutation(async ({ ctx, input }) => {
       const row = await ctx.deps.db.updateTable('sugestoes').set({ lida_em: new Date() })
-        .where('id', '=', input.id).where('lida_em', 'is', null).returning('id').executeTakeFirst();
+        .where('id', '=', input.id).where('lida_em', 'is', null)
+        .where('id_usuario', 'in', ctx.deps.db.selectFrom('usuarios').select('id').where('id_plataforma', '=', ID_PLATAFORMA_EUNENEM))
+        .returning('id').executeTakeFirst();
       if (!row) {
-        const existente = await ctx.deps.db.selectFrom('sugestoes').select('id').where('id', '=', input.id).executeTakeFirst();
+        const existente = await ctx.deps.db.selectFrom('sugestoes').select('id').where('id', '=', input.id)
+          .where('id_usuario', 'in', ctx.deps.db.selectFrom('usuarios').select('id').where('id_plataforma', '=', ID_PLATAFORMA_EUNENEM)).executeTakeFirst();
         if (!existente) throw new TRPCError({ code: 'NOT_FOUND', message: 'Sugestão não encontrada.' });
       }
       return { ok: true };
