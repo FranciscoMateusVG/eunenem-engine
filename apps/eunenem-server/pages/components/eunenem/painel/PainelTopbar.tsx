@@ -1,3 +1,4 @@
+import { SuggestionButton } from '../SuggestionButton.js';
 import { useSignOut } from "@/lib/auth";
 import { useCampanhaRota } from "@/lib/campanha-rota";
 import { painelHref, type PainelSection } from "@/lib/painelRoutes";
@@ -102,6 +103,7 @@ export function PainelTopbar({
         </nav>
 
         <div className="painel-topbar-actions">
+          <SuggestionButton className="text-xs" />
           {/* aperture-1wknu — notification bell removed (operator request). */}
           <button
             type="button"

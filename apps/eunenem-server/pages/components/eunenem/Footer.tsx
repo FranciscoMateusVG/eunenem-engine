@@ -1,3 +1,4 @@
+import { SuggestionButton } from './SuggestionButton.js';
 // aperture-19ebe — shared rich footer.
 //
 // Single canonical footer used by LandingPage, PaginaPage (guest) and
@@ -158,6 +159,7 @@ export function Footer({ clearFab = false }: { clearFab?: boolean } = {}) {
         >
           <div className="text-[12.5px] text-[#F4DCEA]/60">
             © 2026 EuNeném® · feito com ❤️ no Brasil
+            <div><SuggestionButton /></div>
           </div>
           <div className="flex gap-2.5">
             {LANDING_FOOTER_SOCIALS.map(([href, label]) => (
