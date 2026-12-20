@@ -23,7 +23,7 @@ export function SuggestionButton({ className = '' }: { className?: string }) {
       </div>
       {enviar.isSuccess ? <p role="status" className="py-6">Obrigada! Sua sugestão foi enviada para nossa equipe.</p> : me.isLoading ? <p role="status">Carregando…</p> : me.error ? <p role="alert">Não foi possível verificar sua conta. Tente novamente.</p> : !me.data ? <>
         <p className="my-4">Entre na sua conta para compartilhar uma ideia com a gente.</p>
-        <button type="button" className="min-h-11 underline" onClick={() => { dialog.current?.close(); auth.open('login'); }}>Entrar na minha conta</button>
+        <button type="button" className="min-h-11 underline" onClick={() => { dialog.current?.close(); auth.open('signin'); }}>Entrar na minha conta</button>
       </> : <form onSubmit={(event) => {
         event.preventDefault();
         enviar.mutate({ texto, contexto: window.location.pathname.slice(0, 500) });
