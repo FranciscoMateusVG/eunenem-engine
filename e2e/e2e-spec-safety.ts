@@ -9,6 +9,8 @@
  * silently creating an unguarded payment path.
  */
 export const E2E_SPEC_SAFETY = [
+  // Local-only suggestion submit/read fixtures; no payment or provider calls.
+  { file: 'sugestoes.spec.ts', safety: 'non-payment' },
   // Isolated synthetic pending/rejected rows; no provider calls.
   { file: 'vcrxu-remover-presente.spec.ts', safety: 'non-payment' },
   {

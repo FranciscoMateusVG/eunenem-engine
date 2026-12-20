@@ -491,6 +491,13 @@ describe('Migration round-trip', () => {
         }>`SELECT count(*)::int AS n FROM pg_indexes WHERE indexname = ${nome}`.execute(db)
       ).rows[0]?.n === 1;
 
+    // 088 sugestoes: additive queue, down drops only the new table/index.
+    expect(await listTableNames(db)).toContain('sugestoes');
+    expect(await indice('sugestoes_criada_em_idx')).toBe(true);
+    expect((await migrator.migrateDown()).error).toBeUndefined();
+    expect(await listTableNames(db)).not.toContain('sugestoes');
+    expect(await indice('sugestoes_criada_em_idx')).toBe(false);
+
     // 087 pix_extrato_conciliacoes (aperture-s7njl): new audit table, down drops only it.
     const tabelaConciliacoes = async () =>
       (
