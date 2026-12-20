@@ -1,0 +1,40 @@
+import { useId, useRef, useState } from 'react';
+import { trpc } from '../../lib/trpc.js';
+import { useAuthModal } from './auth/AuthModalProvider.js';
+
+/** Shared entry point; captures only the page pathname, never URL parameters. */
+export function SuggestionButton({ className = '' }: { className?: string }) {
+  const titleId = useId();
+  const textId = useId();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [texto, setTexto] = useState('');
+  const me = trpc.auth.me.useQuery();
+  const auth = useAuthModal();
+  const enviar = trpc.sugestoes.enviar.useMutation({ onSuccess: () => setTexto('') });
+  return <>
+    <button type="button" className={`min-h-11 underline underline-offset-4 ${className}`} onClick={() => {
+      enviar.reset();
+      dialog.current?.showModal();
+    }}>Enviar sugestão</button>
+    <dialog ref={dialog} aria-labelledby={titleId} className="m-auto w-[calc(100%_-_2rem)] max-w-lg rounded-2xl bg-white p-6 text-plum shadow-xl backdrop:bg-black/40">
+      <div className="flex items-start justify-between gap-4">
+        <h2 id={titleId} className="text-2xl">Caixinha de sugestões</h2>
+        <button type="button" aria-label="Fechar sugestões" className="min-h-11 min-w-11" onClick={() => dialog.current?.close()}>✕</button>
+      </div>
+      {enviar.isSuccess ? <p role="status" className="py-6">Obrigada! Sua sugestão foi enviada para nossa equipe.</p> : me.isLoading ? <p role="status">Carregando…</p> : me.error ? <p role="alert">Não foi possível verificar sua conta. Tente novamente.</p> : !me.data ? <>
+        <p className="my-4">Entre na sua conta para compartilhar uma ideia com a gente.</p>
+        <button type="button" className="min-h-11 underline" onClick={() => { dialog.current?.close(); auth.open('login'); }}>Entrar na minha conta</button>
+      </> : <form onSubmit={(event) => {
+        event.preventDefault();
+        enviar.mutate({ texto, contexto: window.location.pathname.slice(0, 500) });
+      }}>
+        <p className="my-4 text-sm">O que podemos melhorar? Sua ideia será lida pela nossa equipe. Não inclua senhas ou dados bancários.</p>
+        <label htmlFor={textId} className="block font-medium">Sua sugestão</label>
+        <textarea id={textId} required minLength={5} maxLength={2000} rows={5} value={texto} onChange={(event) => setTexto(event.target.value)} className="mt-2 w-full rounded-lg border border-current p-3 text-base" />
+        <p className="text-right text-sm">{texto.length}/2.000</p>
+        {enviar.error && <p role="alert" className="my-3 text-red-700">{enviar.error.message}</p>}
+        <button type="submit" disabled={enviar.isPending || texto.trim().length < 5} className="mt-3 min-h-11 rounded-full bg-plum px-6 py-2 text-white disabled:opacity-50">{enviar.isPending ? 'Enviando…' : 'Enviar sugestão'}</button>
+      </form>}
+    </dialog>
+  </>;
+}

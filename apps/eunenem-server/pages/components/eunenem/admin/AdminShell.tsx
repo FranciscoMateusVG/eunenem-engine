@@ -48,9 +48,10 @@ type AdminShellProps = {
   activeNav?: NavKey;
 };
 
-type NavKey = "estatisticas" | "landing" | "pagamentos" | "repasses" | "catalogo" | "migrados";
+type NavKey = "sugestoes" | "estatisticas" | "landing" | "pagamentos" | "repasses" | "catalogo" | "migrados";
 
 const NAV_ITEMS: ReadonlyArray<{ key: NavKey; label: string; href: string }> = [
+  { key: "sugestoes", label: "Sugestões", href: "/admin/sugestoes" },
   { key: "landing", label: "Visão geral", href: "/admin" },
   { key: "estatisticas", label: "Estatísticas", href: "/admin/estatisticas" },
   { key: "pagamentos", label: "Pagamentos", href: "/admin/pagamentos" },
