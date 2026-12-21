@@ -4,22 +4,36 @@ import { useAuthModal } from './auth/AuthModalProvider.js';
 
 /** Shared entry point; captures only the page pathname, never URL parameters. */
 export function SuggestionButton({ className = '' }: { className?: string }) {
-  const titleId = useId();
-  const dialog = useRef<HTMLDialogElement>(null);
-  const [opened, setOpened] = useState(false);
+  const { open, dialog } = useSuggestionDialog();
   return <>
-    <button type="button" className={`min-h-11 underline underline-offset-4 ${className}`} onClick={() => {
-      setOpened(true);
-      dialog.current?.showModal();
-    }}>Enviar sugestão</button>
-    <dialog ref={dialog} onClose={() => setOpened(false)} aria-labelledby={titleId} className="m-auto w-[calc(100%_-_2rem)] max-w-lg rounded-2xl bg-white p-6 text-plum shadow-xl backdrop:bg-black/40">
+    <button type="button" className={`min-h-11 underline underline-offset-4 ${className}`} onClick={open}>Enviar sugestão</button>
+    {dialog}
+  </>;
+}
+
+/**
+ * The suggestion modal without a fixed trigger, so other surfaces (e.g. the
+ * painel "Sua página & Conta" row) can open the same dialog from their own
+ * control. Render `dialog` once next to the trigger and call `open()`.
+ */
+export function useSuggestionDialog() {
+  const titleId = useId();
+  const ref = useRef<HTMLDialogElement>(null);
+  const [opened, setOpened] = useState(false);
+  const open = () => {
+    setOpened(true);
+    ref.current?.showModal();
+  };
+  const dialog = (
+    <dialog ref={ref} onClose={() => setOpened(false)} aria-labelledby={titleId} className="suggestion-dialog m-auto w-[calc(100%_-_2rem)] max-w-lg rounded-2xl bg-white p-6 text-plum shadow-xl backdrop:bg-black/40">
       <div className="flex items-start justify-between gap-4">
         <h2 id={titleId} className="text-2xl">Caixinha de sugestões</h2>
-        <button type="button" aria-label="Fechar sugestões" className="min-h-11 min-w-11" onClick={() => dialog.current?.close()}>✕</button>
+        <button type="button" aria-label="Fechar sugestões" className="min-h-11 min-w-11" onClick={() => ref.current?.close()}>✕</button>
       </div>
-      {opened && <SuggestionForm onClose={() => dialog.current?.close()} />}
+      {opened && <SuggestionForm onClose={() => ref.current?.close()} />}
     </dialog>
-  </>;
+  );
+  return { open, dialog };
 }
 
 

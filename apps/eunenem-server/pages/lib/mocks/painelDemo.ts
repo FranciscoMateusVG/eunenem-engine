@@ -105,7 +105,8 @@ export interface PainelMenuItem {
     | "raffle"
     | "edit-profile"
     | "bank"
-    | "phone";
+    | "phone"
+    | "lightbulb";
   /** Optional pill badge ("soft" = lilac, "pink" = coral-pink,
    *  "soon" = dashed-outline, "verified" = blue). */
   badge?: {
@@ -273,6 +274,15 @@ export function buildPainelMenu(
           sub: "Ajuda e atendimento",
           variant: null,
           icon: "phone",
+        },
+        // Caixinha de sugestões — opens the shared suggestion modal (no href;
+        // PainelMenuRow renders this id as a button, see PainelSuggestionRow).
+        {
+          id: "sugestao",
+          label: "enviar sugestão",
+          sub: "Conte o que você gostaria de ver no EuNeném",
+          variant: null,
+          icon: "lightbulb",
         },
       ],
     },

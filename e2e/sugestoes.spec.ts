@@ -35,10 +35,16 @@ test('mobile suggestion → admin reads and marks it read', async ({
   } finally {
     await db.destroy();
   }
-  // The dashboard entry remains usable on a narrow screen.
-  const contexto = '/campanhas';
+  // The painel entry lives in the "Sua página & Conta" card (not the topbar)
+  // and stays usable on a narrow screen.
+  const contexto = `/painel/${seededData.slug}`;
   await page.goto(contexto);
-  await page.getByRole('button', { name: 'Enviar sugestão', exact: true }).click();
+  await expect(
+    page.locator('header.painel-topbar').getByRole('button', { name: 'Enviar sugestão' }),
+  ).toHaveCount(0);
+  const row = page.locator('#painel-group-conta').getByRole('button', { name: /enviar sugestão/i });
+  await expect(row).toContainText('Conte o que você gostaria de ver no EuNeném');
+  await row.click();
   const dialog = page.getByRole('dialog', { name: 'Caixinha de sugestões' });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Enviar sugestão', exact: true })).toBeDisabled();
