@@ -49,6 +49,7 @@ test('painel compacto e configurações ligadas ao backend', async ({
       'configurações',
       'dados bancários',
       'fale com a gente',
+      'enviar sugestão',
     ]);
     await expect(
       page.locator('#painel-group-conta').getByRole('link', { name: /^compartilhar/i }),

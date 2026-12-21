@@ -1283,7 +1283,18 @@ h4 {
   text-decoration: none;
   color: inherit;
 }
-.painel-row + .painel-row {
+/* "enviar sugestão" row is a <button> (opens the suggestion modal) —
+ * reset UA button chrome so it matches the anchor rows. */
+button.painel-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.painel-row + .painel-row,
+.suggestion-dialog + .painel-row {
   border-top: 1px solid var(--line);
 }
 .painel-row:hover {
