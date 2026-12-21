@@ -1,3 +1,4 @@
+import { sugestoesRouter } from './sugestoes-router.js';
 import { compartilhamentoRouter } from './compartilhamento-router.js';
 /**
  * tRPC router for eunenem-server (aperture-kungg + aperture-ht7sq + aperture-d6atj).
@@ -48,6 +49,7 @@ export const appRouter = t.router({
   listFruits: t.procedure.query(() => {
     return ['maçã', 'banana', 'morango', 'abacaxi', 'manga'] as const;
   }),
+  sugestoes: sugestoesRouter,
   admin: adminRouter,
   agradecimentos: agradecimentosRouter,
   auth: authRouter,

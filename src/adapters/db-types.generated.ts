@@ -879,6 +879,15 @@ export interface StripeRefundOperations {
   updated_at: Generated<Timestamp>;
 }
 
+export interface Sugestoes {
+  contexto: string;
+  criada_em: Generated<Timestamp>;
+  id: string;
+  id_usuario: string;
+  lida_em: Timestamp | null;
+  texto: string;
+}
+
 export interface Users {
   created_at: Generated<Timestamp>;
   email: string;
@@ -991,6 +1000,7 @@ export interface DB {
   sessions: Sessions;
   stripe_refund_operation_facts: StripeRefundOperationFacts;
   stripe_refund_operations: StripeRefundOperations;
+  sugestoes: Sugestoes;
   users: Users;
   usuarios: Usuarios;
   verifications: Verifications;

@@ -1,3 +1,4 @@
+import { AdminSugestoesPage } from './AdminSugestoesPage.js';
 import { AdminEstatisticasPage } from './AdminEstatisticasPage.js';
 import { secaoFromPath, type SecaoEstatisticas } from './lib/estatisticasSecoes.js';
 import { Toaster } from 'sonner';
@@ -85,11 +86,13 @@ export function resolveRoute(pathname: string):
   | { kind: 'admin-pagamentos-nota-fiscal' }
   | { kind: 'admin-repasses' }
   | { kind: 'admin-catalogo' }
+  | { kind: 'admin-sugestoes' }
   | { kind: 'admin-migrados' }
   | { kind: 'admin-resgates-legado'; legacyProfileId?: number }
   | { kind: 'admin-repasse-detail'; idRepasse: string }
   | { kind: 'not-found' } {
   // Marketing landing page (aperture-q1j2) — exact "/" only.
+  if (pathname === '/admin/sugestoes' || pathname === '/admin/sugestoes/') return { kind: 'admin-sugestoes' };
   if (pathname === '/') {
     return { kind: 'landing' };
   }
@@ -490,6 +493,7 @@ function pickPage(route: ReturnType<typeof resolveRoute>, pathname: string) {
   if (route.kind === 'admin-pagamentos-caixa') return <AdminCaixaPage />;
   if (route.kind === 'admin-pagamentos-nota-fiscal') return <AdminNotaFiscalPage />;
   if (route.kind === 'admin-repasses') return <AdminRepassesPage />;
+  if (route.kind === 'admin-sugestoes') return <AdminSugestoesPage />;
   if (route.kind === 'admin-catalogo') return <AdminCatalogoPage />;
   if (route.kind === 'admin-migrados') return <AdminMigradosPage />;
   if (route.kind === 'admin-resgates-legado')

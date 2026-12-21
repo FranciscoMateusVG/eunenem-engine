@@ -5839,6 +5839,29 @@ function mensagemReenvioInelegivel(error: FinanceiroRepasseReenvioInelegivelErro
 }
 
 export const adminRouter = t.router({
+  sugestoes: t.router({
+    listar: adminProcedure.input(z.object({ pagina: z.number().int().min(0).max(100000).default(0) })).query(async ({ ctx, input }) => {
+      const rows = await ctx.deps.db.selectFrom('sugestoes')
+        .innerJoin('usuarios', 'usuarios.id', 'sugestoes.id_usuario')
+        .select(['sugestoes.id', 'sugestoes.texto', 'sugestoes.contexto', 'sugestoes.criada_em', 'sugestoes.lida_em', 'usuarios.email', 'usuarios.nome_exibicao'])
+        .where('usuarios.id_plataforma', '=', ID_PLATAFORMA_EUNENEM)
+        .orderBy('sugestoes.criada_em', 'desc').orderBy('sugestoes.id', 'desc')
+        .limit(26).offset(input.pagina * 25).execute();
+      return { itens: rows.slice(0, 25), temMais: rows.length > 25 };
+    }),
+    marcarLida: adminProcedure.input(z.object({ id: z.string().uuid() })).mutation(async ({ ctx, input }) => {
+      const row = await ctx.deps.db.updateTable('sugestoes').set({ lida_em: new Date() })
+        .where('id', '=', input.id).where('lida_em', 'is', null)
+        .where('id_usuario', 'in', ctx.deps.db.selectFrom('usuarios').select('id').where('id_plataforma', '=', ID_PLATAFORMA_EUNENEM))
+        .returning('id').executeTakeFirst();
+      if (!row) {
+        const existente = await ctx.deps.db.selectFrom('sugestoes').select('id').where('id', '=', input.id)
+          .where('id_usuario', 'in', ctx.deps.db.selectFrom('usuarios').select('id').where('id_plataforma', '=', ID_PLATAFORMA_EUNENEM)).executeTakeFirst();
+        if (!existente) throw new TRPCError({ code: 'NOT_FOUND', message: 'Sugestão não encontrada.' });
+      }
+      return { ok: true };
+    }),
+  }),
   /** Nested sub-router for usuarios browse + paginated list. */
   usuarios: usuariosRouter,
 
