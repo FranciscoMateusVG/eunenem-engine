@@ -1283,7 +1283,18 @@ h4 {
   text-decoration: none;
   color: inherit;
 }
-.painel-row + .painel-row {
+/* "enviar sugestão" row is a <button> (opens the suggestion modal) —
+ * reset UA button chrome so it matches the anchor rows. */
+button.painel-row {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.painel-row + .painel-row,
+.suggestion-dialog + .painel-row {
   border-top: 1px solid var(--line);
 }
 .painel-row:hover {
@@ -6946,6 +6957,34 @@ button.painel-topbar-link:hover {
   color: var(--ink-soft);
   margin-top: 28px;
   transform: rotate(-1deg);
+}
+
+/* Discreet "enviar sugestão" line closing the list (no footer on /campanhas). */
+.camp-sugestao {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px 8px;
+  margin-top: 40px;
+}
+/* (the shared <dialog> renders inside this row — keep typography on the
+ * children so the modal doesn't inherit it) */
+.camp-sugestao-lbl {
+  color: var(--ink-soft);
+  font-family: var(--font-caveat), cursive;
+  font-size: 19px;
+}
+.camp-sugestao-btn {
+  background: transparent;
+  border: none;
+  padding: 0 6px;
+  font-family: inherit;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: var(--lilac-deep);
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 
 /* ── Modals (welcome + tour) ── */

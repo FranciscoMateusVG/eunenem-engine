@@ -4,6 +4,7 @@ import { menuItemHref } from "@/lib/painelRoutes";
 import { useCampanhaRota } from "@/lib/campanha-rota";
 import { useCampanhaSlugRota, useCampanhaPublicOwnerSlugRota } from "@/lib/campanhas";
 import { sendEvent } from "@/lib/analytics";
+import { useSuggestionDialog } from "../SuggestionButton.js";
 
 // aperture-i01o — single row in the painel menu list.
 //
@@ -28,7 +29,60 @@ interface Props {
   href?: string;
 }
 
-export function PainelMenuRow({ item, slug, href }: Props) {
+export function PainelMenuRow(props: Props) {
+  // The "enviar sugestão" row has no destination — it opens the shared
+  // suggestion modal in place, so it renders as a <button>, not an anchor.
+  return props.item.id === "sugestao" ? (
+    <PainelSuggestionRow item={props.item} />
+  ) : (
+    <PainelLinkRow {...props} />
+  );
+}
+
+function PainelSuggestionRow({ item }: { item: PainelMenuItem }) {
+  const { open, dialog } = useSuggestionDialog();
+  return (
+    <>
+      <button
+        type="button"
+        className="painel-row"
+        data-tutorial-target={item.id}
+        onClick={open}
+      >
+        <span className="painel-row-icon">
+          <PainelRowIcon kind={item.icon} />
+        </span>
+        <div className="painel-row-body">
+          <div className="painel-row-label">{item.label}</div>
+          <div className="painel-row-sub">{item.sub}</div>
+        </div>
+        <div className="painel-row-trail">
+          <PainelRowChevron />
+        </div>
+      </button>
+      {dialog}
+    </>
+  );
+}
+
+function PainelRowChevron() {
+  return (
+    <span className="painel-row-chev" aria-hidden="true">
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        style={{ width: 18, height: 18, strokeWidth: 2 }}
+      >
+        <polyline points="9 18 15 12 9 6" />
+      </svg>
+    </span>
+  );
+}
+
+function PainelLinkRow({ item, slug, href }: Props) {
   // aperture-h0hom — preserve the campanha route context in destinations.
   const idCampanha = useCampanhaRota();
   // aperture-ej436 — the campanha's pretty slug for the 'ver como convidado'
@@ -83,20 +137,7 @@ export function PainelMenuRow({ item, slug, href }: Props) {
       </div>
       <div className="painel-row-trail">
         {item.badge && <PainelRowBadge badge={item.badge} />}
-        {!item.soon && (
-          <span className="painel-row-chev" aria-hidden="true">
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              style={{ width: 18, height: 18, strokeWidth: 2 }}
-            >
-              <polyline points="9 18 15 12 9 6" />
-            </svg>
-          </span>
-        )}
+        {!item.soon && <PainelRowChevron />}
       </div>
     </a>
   );
@@ -209,6 +250,14 @@ function PainelRowIcon({ kind }: { kind: PainelMenuItem["icon"] }) {
         <svg {...common} aria-hidden="true">
           <path d="M3 18v-6a9 9 0 0 1 18 0v6" />
           <path d="M21 19a2 2 0 0 1-2 2h-1v-6h3zM3 19a2 2 0 0 0 2 2h1v-6H3z" />
+        </svg>
+      );
+    case "lightbulb":
+      return (
+        <svg {...common} aria-hidden="true">
+          <path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5" />
+          <path d="M9 18h6" />
+          <path d="M10 22h4" />
         </svg>
       );
   }

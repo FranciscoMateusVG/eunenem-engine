@@ -27,6 +27,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { SetupCampanhaWizard } from './components/eunenem/campanhas/SetupCampanhaWizard.js';
 import { PainelTopbar } from './components/eunenem/painel/PainelTopbar.js';
+import { SuggestionButton } from './components/eunenem/SuggestionButton.js';
 import { useAcessoCampanha } from './components/eunenem/painel/useAcessoCampanha.js';
 import {
   CAMPANHAS_WELCOME_STORAGE_KEY,
@@ -326,6 +327,14 @@ export function CampanhasPage() {
         {!carregando && !listQ.isError && cards.length === 0 && (
           <p className="camp-empty-note">comece criando sua primeira lista ♡</p>
         )}
+
+        {/* Suggestion entry — /campanhas has no footer and the painel topbar
+         *  no longer carries it (PR #332), so a discreet line closes the
+         *  list. Same shared modal as the footer and the painel row. */}
+        <div className="camp-sugestao" data-testid="campanhas-sugestao">
+          <span className="camp-sugestao-lbl">tem uma ideia pra gente? ♡</span>
+          <SuggestionButton className="camp-sugestao-btn" />
+        </div>
       </main>
 
       {/* ── NOVA LISTA create modal (aperture-rurre) ── */}
