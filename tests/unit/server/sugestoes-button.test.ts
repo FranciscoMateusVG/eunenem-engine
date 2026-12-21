@@ -44,3 +44,18 @@ describe('painel "Sua página & Conta" suggestion row', () => {
     expect(topbar).not.toContain('SuggestionButton');
   });
 });
+
+describe('/campanhas suggestion entry', () => {
+  // /campanhas has no footer and the painel topbar dropped the button
+  // (PR #332), so the page must carry its own entry to the shared modal.
+  it('renders the shared SuggestionButton in the campaigns list', () => {
+    const page = readFileSync(
+      new URL('../../../apps/eunenem-server/pages/CampanhasPage.tsx', import.meta.url),
+      'utf8',
+    );
+    expect(page).toMatch(
+      /import \{ SuggestionButton \} from '\.\/components\/eunenem\/SuggestionButton\.js'/,
+    );
+    expect(page).toMatch(/data-testid="campanhas-sugestao"[\s\S]*?<SuggestionButton\b/);
+  });
+});

@@ -56,6 +56,24 @@ test('mobile suggestion → admin reads and marks it read', async ({
   );
   await page.reload();
 
+  // /campanhas has no footer and the topbar no longer carries the button, so
+  // the campaigns list closes with its own entry to the same modal (390px).
+  await page.goto('/campanhas');
+  await expect(
+    page.locator('header.painel-topbar').getByRole('button', { name: 'Enviar sugestão' }),
+  ).toHaveCount(0);
+  const entrada = page.getByTestId('campanhas-sugestao');
+  await expect(entrada).toContainText('tem uma ideia pra gente?');
+  await entrada.getByRole('button', { name: 'Enviar sugestão', exact: true }).click();
+  const dialogCampanhas = page.getByRole('dialog', { name: 'Caixinha de sugestões' });
+  await expect(dialogCampanhas).toBeVisible();
+  await expect(dialogCampanhas.getByLabel('Sua sugestão')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
+    true,
+  );
+  await dialogCampanhas.getByRole('button', { name: 'Fechar sugestões' }).click();
+  await expect(dialogCampanhas).not.toBeVisible();
+
   await admin.setViewportSize({ width: 390, height: 844 });
   await admin.goto('/admin/sugestoes');
   const item = admin.getByRole('listitem').filter({ hasText: texto });

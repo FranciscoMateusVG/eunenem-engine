@@ -6959,6 +6959,34 @@ button.painel-topbar-link:hover {
   transform: rotate(-1deg);
 }
 
+/* Discreet "enviar sugestão" line closing the list (no footer on /campanhas). */
+.camp-sugestao {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px 8px;
+  margin-top: 40px;
+}
+/* (the shared <dialog> renders inside this row — keep typography on the
+ * children so the modal doesn't inherit it) */
+.camp-sugestao-lbl {
+  color: var(--ink-soft);
+  font-family: var(--font-caveat), cursive;
+  font-size: 19px;
+}
+.camp-sugestao-btn {
+  background: transparent;
+  border: none;
+  padding: 0 6px;
+  font-family: inherit;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: var(--lilac-deep);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
 /* ── Modals (welcome + tour) ── */
 
 .camp-overlay {
