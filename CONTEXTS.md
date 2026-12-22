@@ -6,7 +6,7 @@ Este arquivo reúne a documentação dos **bounded contexts** já implementados 
 
 - **Plan 0015 — colapso Contribuição/Pagamento/Financeiro:** Contribuição virou *slot puro* (sem `status` enum, sem snapshot do contribuinte); Pagamento ganhou FSM de 5 estados (`pendente | processing | aprovado | rejeitado | estornado`); LancamentoFinanceiro perdeu o FSM e passou a usar **colunas de data observada** (`transferidoEm`, `canceladoEm`) — os "estados" pendente/transferido/cancelado viraram predicados de consulta. **Financeiro** deixou de ser BC top-level e virou **módulo aninhado dentro de Pagamentos** (`src/domain/pagamentos/financeiro/`). Plano-fonte: [`plans/0015-contribuicao-pagamento-financeiro-collapse.md`](plans/0015-contribuicao-pagamento-financeiro-collapse.md).
 - **BetterAuth (Pattern A — Infrastructure Adapter):** o domínio Usuário recebeu uma porta `AuthService` (`src/adapters/usuario/auth-service.ts`) com dois adaptadores — `AuthServiceMemoria` (testes/dev) e `AuthServiceBetterAuth` (produção). A uniqueness composta `(idPlataforma, email)` foi preservada tanto no domínio quanto no schema BetterAuth. `eunenem-server` monta `auth.handler` (Hono) + procedures tRPC (`signUp / signIn / signOut / me`).
-- **RepasseRecebedor (aperture-s03dr):** FSM de 2 estados (`solicitado → aprovado`, forward-only), com índice único parcial garantindo no máximo 1 repasse `solicitado` por campanha.
+- **RepasseRecebedor (aperture-s03dr):** FSM de 2 estados (`solicitado → aprovado`, forward-only). Uma campanha pode ter vários repasses `solicitado` ao mesmo tempo (aperture-vigbl); cada lançamento entra em um único repasse, pelo carimbo `id_repasse`.
 
 **Persistência hoje:** **Arrecadação**, **Pagamentos** (incluindo o módulo **Financeiro**), **Plataforma**, **Taxas**, **Usuário** e **Evento** têm adaptadores em memória; **Arrecadação**, **Pagamentos / Financeiro**, **Usuário** (incluindo as 5 tabelas BetterAuth) têm também adaptadores **Postgres** (Kysely). **Evento** segue só em memória na fase 1.
 
@@ -387,7 +387,7 @@ Este documento descreve o **módulo Financeiro**, **aninhado dentro do BC Pagame
 
 4. `transferidoEm` é setado em lote pelo caso de uso `marcarLancamentoTransferido`, gateado por `balanceTransactionAvailableOn` (a data que o Stripe libera o dinheiro). `canceladoEm` é cascateado pelo `estornarPagamento` (whole-pagamento) quando o lançamento ainda estava pendente — atinge todos os 2N + S lançamentos do pagamento.
 
-5. **`RepasseRecebedor`** é um agregado dentro do módulo com **FSM de 2 estados forward-only**: `solicitado → aprovado`. Um repasse `aprovado` carimba `transferidoEm = aprovadoEm` em todos os lançamentos linkados na mesma transação atômica. Índice único parcial garante no máximo 1 repasse `solicitado` por campanha.
+5. **`RepasseRecebedor`** é um agregado dentro do módulo com **FSM de 2 estados forward-only**: `solicitado → aprovado`. Um repasse `aprovado` carimba `transferidoEm = aprovadoEm` em todos os lançamentos linkados na mesma transação atômica. Uma campanha pode ter vários repasses `solicitado`; cada lançamento pertence a no máximo um repasse vivo.
 
 6. O módulo expõe consultas: `obterSaldoRecebedor`, `obterReceitaPlataforma`.
 
@@ -406,7 +406,7 @@ Definido em [`src/domain/pagamentos/financeiro/entities/repasse-recebedor.ts`](s
 - `solicitado` — o recebedor pediu o repasse via Checkout (`iniciarRepasseRecebedor`); lançamentos linkados carregam `id_repasse` mas continuam com `transferidoEm IS NULL`.
 - `aprovado` — admin confirmou a transferência (PIX/TED externo); `aprovadoEm` é setado; todos os lançamentos linkados ficam `transferidoEm = aprovadoEm`. Opcionalmente carrega `bankTransferRef` (E2E PIX id, número TED).
 - **Sem rejeição:** v1 não modela `rejeitado` — se o admin precisa recusar, é conversa fora de banda.
-- **Concorrência:** migration `20260604_021` adiciona índice único parcial `repasses_um_solicitado_por_campanha` em `(id_campanha) WHERE status = 'solicitado'` — dois pedidos simultâneos para a mesma campanha geram `FinanceiroRepasseJaPendenteError`.
+- **Concorrência (aperture-vigbl):** o recebedor pode pedir um novo repasse do saldo novo enquanto outro ainda está `solicitado`. O que impede pagar duas vezes é o carimbo `id_repasse`: o pedido só reivindica lançamentos sem carimbo, sob locks por pagamento e `FOR UPDATE`, e é desfeito se algum não for carimbado. De dois pedidos simultâneos sobre o mesmo saldo, um ganha e o outro recebe `FinanceiroSaldoDisponivelInsuficienteError`, sem gravar nada. A migration `20261222_089` removeu o índice `repasses_um_solicitado_por_campanha` (da `021`) e adicionou `CHECK (amount_cents > 0)`.
 
 ---
 
@@ -422,14 +422,14 @@ Definido em [`src/domain/pagamentos/financeiro/entities/repasse-recebedor.ts`](s
 | Porta de persistência | [`src/adapters/pagamentos/financeiro/livro-repository.ts`](src/adapters/pagamentos/financeiro/livro-repository.ts) — `LivroFinanceiroRepository` (inclui `saveRepasse`, `aprovarRepasseTransaction` atômico) |
 | Adaptador em memória | [`src/adapters/pagamentos/financeiro/livro-repository.memory.ts`](src/adapters/pagamentos/financeiro/livro-repository.memory.ts) |
 | Adaptador Postgres | [`src/adapters/pagamentos/financeiro/livro-repository.postgres.ts`](src/adapters/pagamentos/financeiro/livro-repository.postgres.ts) |
-| Migrations chave | `migrations/019_*` (índices parciais para predicados de estado), `migrations/020_*` (`balanceTransactionAvailableOn`), `migrations/20260604_021_extend_repasse_recebedor_fsm.ts` (índice único parcial + coluna `aprovado_em`) |
+| Migrations chave | `migrations/019_*` (índices parciais para predicados de estado), `migrations/020_*` (`balanceTransactionAvailableOn`), `migrations/20260604_021_extend_repasse_recebedor_fsm.ts` (coluna `aprovado_em`), `migrations/20261222_089_repasses_multiplos_solicitados.ts` (vários `solicitado` por campanha; repasse nunca zerado) |
 | Caso de uso: registrar efeitos do pagamento aprovado | [`src/use-cases/pagamentos/financeiro/registrar-efeitos-financeiros-pagamento-aprovado.ts`](src/use-cases/pagamentos/financeiro/registrar-efeitos-financeiros-pagamento-aprovado.ts) |
 | Caso de uso: consultar saldo | [`src/use-cases/pagamentos/financeiro/obter-saldo-recebedor.ts`](src/use-cases/pagamentos/financeiro/obter-saldo-recebedor.ts) |
 | Caso de uso: consultar receita | [`src/use-cases/pagamentos/financeiro/obter-receita-plataforma.ts`](src/use-cases/pagamentos/financeiro/obter-receita-plataforma.ts) |
 | Caso de uso: solicitar repasse (recebedor) | [`src/use-cases/pagamentos/financeiro/solicitar-repasse-recebedor.ts`](src/use-cases/pagamentos/financeiro/solicitar-repasse-recebedor.ts) |
 | Caso de uso: aprovar repasse (admin) | [`src/use-cases/pagamentos/financeiro/aprovar-repasse-recebedor.ts`](src/use-cases/pagamentos/financeiro/aprovar-repasse-recebedor.ts) — transição FSM atômica com carimbo de `transferidoEm` |
 | Caso de uso: marcar lançamento transferido (admin) | [`src/use-cases/pagamentos/financeiro/marcar-lancamento-transferido.ts`](src/use-cases/pagamentos/financeiro/marcar-lancamento-transferido.ts) — gate por `balanceTransactionAvailableOn` (3 razões categóricas: `pagamento_nao_aprovado`, `aguardando_liberacao_sem_data`, `aguardando_liberacao_ate`) |
-| Erros tipados | [`src/errors/pagamentos/financeiro/`](src/errors/pagamentos/financeiro/) — inclui `FinanceiroRepasseJaPendenteError`, `MarcarLancamentoTransferidoBloqueadoError` |
+| Erros tipados | [`src/errors/pagamentos/financeiro/`](src/errors/pagamentos/financeiro/) — inclui `FinanceiroSaldoDisponivelInsuficienteError`, `MarcarLancamentoTransferidoBloqueadoError` |
 | API pública | [`src/index.ts`](src/index.ts) — re-export sob seções `Domain: Pagamentos / Financeiro` |
 
 ---

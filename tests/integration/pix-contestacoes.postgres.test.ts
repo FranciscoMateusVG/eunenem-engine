@@ -8,6 +8,7 @@ import {
 } from '../../apps/eunenem-server/server/admin-pix-contestacoes.js';
 import { LivroFinanceiroRepositoryPostgres } from '../../src/adapters/pagamentos/financeiro/livro-repository.postgres.js';
 import type { LancamentoFinanceiro } from '../../src/domain/pagamentos/financeiro/entities/lancamento-financeiro.js';
+import { FinanceiroSaldoDisponivelInsuficienteError } from '../../src/errors/pagamentos/financeiro/saldo-disponivel-insuficiente.error.js';
 import { seedLancamentoParents } from '../helpers/seed-lancamento-parents.js';
 import { createTestDatabase, type TestDatabase } from '../helpers/test-db.js';
 
@@ -79,11 +80,7 @@ describe('MED real PG payout boundaries', () => {
         now,
       ),
     ).toEqual([]);
-    const empty = await request(l);
-    expect(empty.idsLancamentosClaimados).toEqual([]);
-    expect(empty.repasse.amountCents).toBe(0);
-    // Repository preserves its empty-snapshot contract; use-case preflight rejects it.
-    await sql`DELETE FROM repasses_recebedor WHERE id = ${empty.repasse.id}`.execute(rig.db);
+    await expect(request(l)).rejects.toBeInstanceOf(FinanceiroSaldoDisponivelInsuficienteError);
     await sql`UPDATE pix_contestacoes SET estado = 'liberada' WHERE id_pagamento = ${l.idPagamento}`.execute(
       rig.db,
     );

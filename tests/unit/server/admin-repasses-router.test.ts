@@ -275,6 +275,29 @@ describe('admin.repasses.list (aperture-riywh)', () => {
     expect(result.nextCursor).toBeNull();
   });
 
+  it('two pending repasses of the same campanha are two rows, each with its own total', async () => {
+    const primeiro = await seedPendingRepasse(rig);
+    const segundo = await seedPendingRepasse(rig);
+
+    const result = await rig.caller.admin.repasses.list({
+      statusFilter: 'solicitado',
+      cursor: null,
+      limit: 20,
+    });
+
+    expect(result.totalCount).toBe(2);
+    expect(result.rows.map((r) => r.idRepasse).sort()).toEqual(
+      [primeiro.idRepasse, segundo.idRepasse].sort(),
+    );
+    for (const row of result.rows) {
+      expect(row).toMatchObject({
+        idCampanha: rig.idCampanha,
+        amountCents: 4500,
+        numLancamentos: 2,
+      });
+    }
+  });
+
   it('excludes aprovado repasses by default (statusFilter=solicitado)', async () => {
     const { idRepasse } = await seedPendingRepasse(rig);
     await rig.livroFinanceiroRepository.aprovarRepasseTransaction({

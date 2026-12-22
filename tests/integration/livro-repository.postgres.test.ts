@@ -42,6 +42,7 @@ import type {
 } from '../../src/domain/pagamentos/financeiro/value-objects/ids.js';
 import type { IdItemDoPagamento } from '../../src/domain/pagamentos/value-objects/ids.js';
 import { FinanceiroPagamentoJaRegistradoError } from '../../src/errors/pagamentos/financeiro/pagamento-ja-registrado.error.js';
+import { FinanceiroSaldoDisponivelInsuficienteError } from '../../src/errors/pagamentos/financeiro/saldo-disponivel-insuficiente.error.js';
 import { NoopLogger } from '../../src/observability/noop-logger.js';
 import { noopTracer } from '../../src/observability/tracer.js';
 import {
@@ -413,11 +414,6 @@ describe('LivroFinanceiroRepositoryPostgres — repasses', () => {
     const idCampanha = randomUUID() as IdCampanha;
     const otherCampanha = randomUUID() as IdCampanha;
 
-    // aperture-s03dr / migration 021: the partial unique index
-    // `repasses_um_solicitado_por_campanha` allows at most ONE solicitado
-    // repasse per campanha. To persist two repasses on the SAME campanha,
-    // the second must be in the terminal `aprovado` state (which carries
-    // aprovadoEm + an optional bankTransferRef).
     await repo.saveRepasse(makeRepasse({ idCampanha, amountCents: 100, status: 'solicitado' }));
     await repo.saveRepasse(
       makeRepasse({
@@ -1408,14 +1404,15 @@ describe('LivroFinanceiroRepositoryPostgres — predicado canônico de disponív
 
     expect(await repo.findLancamentosDisponiveisByIdCampanha(idCampanha, NOW)).toEqual([]);
 
-    const { idsLancamentosClaimados, repasse } = await repo.solicitarRepasseTransaction({
-      idCampanha,
-      idRepasse: randomUUID() as IdRepasse,
-      solicitadoEm: NOW,
-      now: NOW,
-    });
-    expect(idsLancamentosClaimados).toEqual([]);
-    expect(repasse.amountCents).toBe(0);
+    await expect(
+      repo.solicitarRepasseTransaction({
+        idCampanha,
+        idRepasse: randomUUID() as IdRepasse,
+        solicitadoEm: NOW,
+        now: NOW,
+      }),
+    ).rejects.toBeInstanceOf(FinanceiroSaldoDisponivelInsuficienteError);
+    expect(await repo.findRepassesByIdCampanha(idCampanha)).toEqual([]);
   });
 
   it.each([
@@ -1550,14 +1547,15 @@ describe('LivroFinanceiroRepositoryPostgres — refund-op Stripe ativa nunca dis
 
     expect(await repo.findLancamentosDisponiveisByIdCampanha(idCampanha, NOW)).toEqual([]);
 
-    const { idsLancamentosClaimados, repasse } = await repo.solicitarRepasseTransaction({
-      idCampanha,
-      idRepasse: randomUUID() as IdRepasse,
-      solicitadoEm: NOW,
-      now: NOW,
-    });
-    expect(idsLancamentosClaimados).toEqual([]);
-    expect(repasse.amountCents).toBe(0);
+    await expect(
+      repo.solicitarRepasseTransaction({
+        idCampanha,
+        idRepasse: randomUUID() as IdRepasse,
+        solicitadoEm: NOW,
+        now: NOW,
+      }),
+    ).rejects.toBeInstanceOf(FinanceiroSaldoDisponivelInsuficienteError);
+    expect(await repo.findRepassesByIdCampanha(idCampanha)).toEqual([]);
   });
 
   it('positivo: refund-op provider_failed (terminal sem efeito) NÃO bloqueia', async () => {

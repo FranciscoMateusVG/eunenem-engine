@@ -49,7 +49,6 @@ import {
   criarRecebedorParaCampanha,
   CriarRecebedorParaCampanhaInputSchema,
   DadosRecebedorSchema,
-  FinanceiroRepasseJaPendenteError,
   FinanceiroSaldoDisponivelInsuficienteError,
   FinanceiroInputInvalidoError,
   marcarResgatePendente,
@@ -316,13 +315,6 @@ function toTRPCError(err: unknown): TRPCError {
   // aperture-1z18g: admin of the campanha, but the owner didn't grant this action.
   if (err instanceof PermissaoCampanhaNegadaError) {
     return new TRPCError({ code: "FORBIDDEN", message: err.message, cause: err });
-  }
-  if (err instanceof FinanceiroRepasseJaPendenteError) {
-    return new TRPCError({
-      code: "CONFLICT",
-      message: "repasse_ja_pendente",
-      cause: err,
-    });
   }
   if (err instanceof FinanceiroSaldoDisponivelInsuficienteError) {
     return new TRPCError({

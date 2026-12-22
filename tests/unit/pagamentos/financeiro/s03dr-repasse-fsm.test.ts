@@ -24,7 +24,6 @@ import {
   criarRepasseRecebedorSolicitado,
 } from '../../../../src/domain/pagamentos/financeiro/entities/repasse-recebedor.js';
 import { FinanceiroInputInvalidoError } from '../../../../src/errors/pagamentos/financeiro/input-invalido.error.js';
-import { FinanceiroRepasseJaPendenteError } from '../../../../src/errors/pagamentos/financeiro/repasse-ja-pendente.error.js';
 import { FinanceiroRepasseNaoEncontradoError } from '../../../../src/errors/pagamentos/financeiro/repasse-nao-encontrado.error.js';
 import { FinanceiroRepasseStatusInvalidoError } from '../../../../src/errors/pagamentos/financeiro/repasse-status-invalido.error.js';
 import { FinanceiroSaldoDisponivelInsuficienteError } from '../../../../src/errors/pagamentos/financeiro/saldo-disponivel-insuficiente.error.js';
@@ -172,32 +171,69 @@ describe('LivroFinanceiroRepositoryMemory — solicitarRepasseTransaction', () =
     expect(refetched1[0]?.idRepasse).toBe(idRepasse);
   });
 
-  it('throws FinanceiroRepasseJaPendenteError when a pending repasse already exists', async () => {
+  it('allows a second solicitação while the first is still pending, with separate lançamentos', async () => {
     const livro = new LivroFinanceiroRepositoryMemory();
     const idCampanha = randomUUID();
     const l = seedLancamento({ idCampanha, amountCents: 1000 });
     await livro.saveLancamentos([l]);
 
-    await livro.solicitarRepasseTransaction({
+    const a = await livro.solicitarRepasseTransaction({
       idCampanha,
       idRepasse: randomUUID(),
       solicitadoEm: T0,
       now: T0,
     });
 
-    // A NEW lancamento becomes eligible (the first one was already claimed)
-    // — but a pending repasse exists, so the second solicitação refuses.
+    // A NEW lancamento becomes eligible (the first one was already claimed).
     const l2 = seedLancamento({ idCampanha, amountCents: 2000 });
     await livro.saveLancamentos([l2]);
 
+    const b = await livro.solicitarRepasseTransaction({
+      idCampanha,
+      idRepasse: randomUUID(),
+      solicitadoEm: T1,
+      now: T1,
+    });
+    expect(b.repasse.amountCents).toBe(2000);
+    expect(b.idsLancamentosClaimados).toEqual([l2.id]);
+    expect(await livro.findRepasseById(a.repasse.id)).toEqual(a.repasse);
+    expect((await livro.findLancamentosByIdRepasse(a.repasse.id)).map((x) => x.id)).toEqual([l.id]);
+  });
+
+  it('nothing left to claim → SaldoDisponivelInsuficiente, no repasse saved', async () => {
+    const livro = new LivroFinanceiroRepositoryMemory();
+    const idCampanha = randomUUID();
     await expect(
       livro.solicitarRepasseTransaction({
         idCampanha,
         idRepasse: randomUUID(),
-        solicitadoEm: T1,
-        now: T1,
+        solicitadoEm: T0,
+        now: T0,
       }),
-    ).rejects.toBeInstanceOf(FinanceiroRepasseJaPendenteError);
+    ).rejects.toBeInstanceOf(FinanceiroSaldoDisponivelInsuficienteError);
+    expect(await livro.findRepassesByIdCampanha(idCampanha)).toEqual([]);
+  });
+
+  it('two simultaneous solicitações: one claims the balance, the other finds none', async () => {
+    const livro = new LivroFinanceiroRepositoryMemory();
+    const idCampanha = randomUUID();
+    const l = seedLancamento({ idCampanha, amountCents: 1000 });
+    await livro.saveLancamentos([l]);
+    const solicitar = () =>
+      livro.solicitarRepasseTransaction({
+        idCampanha,
+        idRepasse: randomUUID(),
+        solicitadoEm: T0,
+        now: T0,
+      });
+
+    const results = await Promise.allSettled([solicitar(), solicitar()]);
+
+    const rejected = results.filter((r) => r.status === 'rejected');
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]?.reason).toBeInstanceOf(FinanceiroSaldoDisponivelInsuficienteError);
+    const repasses = await livro.findRepassesByIdCampanha(idCampanha);
+    expect(repasses.map((r) => r.amountCents)).toEqual([1000]);
   });
 
   it('allows a SECOND solicitação after the first is aprovado', async () => {
@@ -219,8 +255,7 @@ describe('LivroFinanceiroRepositoryMemory — solicitarRepasseTransaction', () =
       bankTransferRef: 'E2E-1',
     });
 
-    // After approval, the campanha unblocks. A fresh eligible lançamento
-    // can be claimed by a NEW repasse.
+    // A fresh eligible lançamento can be claimed by a NEW repasse.
     const l2 = seedLancamento({ idCampanha, amountCents: 2000 });
     await livro.saveLancamentos([l2]);
 
@@ -380,7 +415,7 @@ describe('solicitarRepasseRecebedor — sweep semantics (aperture-s03dr)', () =>
     ).rejects.toBeInstanceOf(FinanceiroSaldoDisponivelInsuficienteError);
   });
 
-  it('refuses a second solicitação while the first is pending (concurrency guard)', async () => {
+  it('while the first is pending: refuses with no new balance, accepts the new balance only', async () => {
     const livro = new LivroFinanceiroRepositoryMemory();
     const idCampanha = randomUUID();
     await livro.saveLancamentos([
@@ -393,19 +428,21 @@ describe('solicitarRepasseRecebedor — sweep semantics (aperture-s03dr)', () =>
       { idRepasse: randomUUID(), idCampanha },
     );
 
-    // First sweep claimed everything; the eligible set is now empty —
-    // so the second call hits the SaldoDisponivelInsuficiente preflight
-    // BEFORE reaching the unique-pending guard. To exercise the
-    // unique-pending guard at the use-case layer, we need a fresh
-    // eligible lançamento.
-    await livro.saveLancamentos([seedLancamento({ idCampanha, amountCents: 1500 })]);
-
-    await expect(
+    const solicitarDeNovo = () =>
       solicitarRepasseRecebedor(
         { livroFinanceiroRepository: livro, clock: clockAt(T1), observability },
         { idRepasse: randomUUID(), idCampanha },
-      ),
-    ).rejects.toBeInstanceOf(FinanceiroRepasseJaPendenteError);
+      );
+
+    // First sweep claimed everything; the eligible set is now empty.
+    await expect(solicitarDeNovo()).rejects.toBeInstanceOf(
+      FinanceiroSaldoDisponivelInsuficienteError,
+    );
+
+    await livro.saveLancamentos([seedLancamento({ idCampanha, amountCents: 1500 })]);
+    expect((await solicitarDeNovo()).amountCents).toBe(1500);
+    const pendentes = await livro.findRepassesByIdCampanha(idCampanha);
+    expect(pendentes.map((r) => r.amountCents).sort()).toEqual([1500, 3000]);
   });
 });
 
