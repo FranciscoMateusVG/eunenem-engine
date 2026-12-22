@@ -20,10 +20,10 @@ import type { Observability } from '../../../observability/observability.js';
  * caller no longer passes `amountCents` — the snapshot IS the amount
  * (sweep semantics).
  *
- * Concurrency: at most one pending repasse per campanha. Enforced by
- * the unique partial index `repasses_um_solicitado_por_campanha`
- * (postgres) and a preflight scan (memory). On race, the loser
- * surfaces `FinanceiroRepasseJaPendenteError`.
+ * Concurrency (aperture-vigbl): a campanha may have several pending
+ * repasses; each lançamento is claimed by at most one. When two requests
+ * race for the same balance, the loser surfaces
+ * `FinanceiroSaldoDisponivelInsuficienteError`.
  *
  * Empty-set semantics: if the recebedor has nothing disponível right
  * now (no aprovado pagamentos with available_on <= now), this throws

@@ -8,7 +8,7 @@
  *       totalPresentes, dateRangeStart/end)
  *   (B) extrato.list — sort + cursor pagination + status filters +
  *       contribuinte nome attribution from intencao
- *   (C) transferencia.solicitar — happy path + RepasseJaPendente
+ *   (C) transferencia.solicitar — happy path + segundo pedido pendente
  *       (CONFLICT) + SaldoInsuficiente (UNPROCESSABLE_CONTENT)
  *   (D) Auth gating — wrong-tenant / missing-session → UNAUTHORIZED
  *
@@ -935,56 +935,55 @@ describe('recebedor.transferencia.solicitar (aperture-7g5sx)', () => {
     expect(result.idRepasse).toBeTruthy();
   });
 
-  it('RepasseJaPendente — re-solicit on fresh disponivel while one is already solicitado → CONFLICT', async () => {
+  it('novo saldo com outro pedido ainda solicitado → segundo repasse, separado no extrato', async () => {
     const past = new Date('2026-06-01T10:00:00.000Z');
+    const novoPresente = async (amountCents: number) => {
+      const idPagamento = randomUUID();
+      await rig.pagamentoRepository.save(
+        makePagamento({ id: idPagamento, idContribuicao: rig.idContribuicao, availableOn: past }),
+      );
+      await rig.livroFinanceiroRepository.saveLancamentos([
+        makeLancamento({
+          idPagamento,
+          idContribuicao: rig.idContribuicao,
+          idCampanha: rig.idCampanha,
+          amountCents,
+        }),
+      ]);
+    };
+    const solicitar = () =>
+      rig.caller.recebedor.transferencia.solicitar({ idCampanha: rig.idCampanha });
 
-    // First disponivel: gets swept into the first solicitado repasse.
-    const idPag1 = randomUUID();
-    await rig.pagamentoRepository.save(
-      makePagamento({
-        id: idPag1,
-        idContribuicao: rig.idContribuicao,
-        availableOn: past,
-      }),
-    );
-    await rig.livroFinanceiroRepository.saveLancamentos([
-      makeLancamento({
-        idPagamento: idPag1,
-        idContribuicao: rig.idContribuicao,
-        idCampanha: rig.idCampanha,
-        amountCents: 4500,
-      }),
-    ]);
+    await novoPresente(4500);
+    const a = await solicitar();
 
-    // First call: succeeds (sweeps the disponivel row, mints solicitado repasse).
-    await rig.caller.recebedor.transferencia.solicitar({ idCampanha: rig.idCampanha });
-
-    // SECOND fresh disponivel row arrives AFTER the first repasse was solicited.
-    // The second solicit() would normally sweep this — but the unique partial
-    // index on (idCampanha) WHERE status='solicitado' rejects the create.
-    const idPag2 = randomUUID();
-    await rig.pagamentoRepository.save(
-      makePagamento({
-        id: idPag2,
-        idContribuicao: rig.idContribuicao,
-        availableOn: past,
-      }),
-    );
-    await rig.livroFinanceiroRepository.saveLancamentos([
-      makeLancamento({
-        idPagamento: idPag2,
-        idContribuicao: rig.idContribuicao,
-        idCampanha: rig.idCampanha,
-        amountCents: 3000,
-      }),
-    ]);
-
-    await expect(
-      rig.caller.recebedor.transferencia.solicitar({ idCampanha: rig.idCampanha }),
-    ).rejects.toMatchObject({
-      code: 'CONFLICT',
-      message: 'repasse_ja_pendente',
+    // Clique repetido, sem saldo novo.
+    await expect(solicitar()).rejects.toMatchObject({
+      code: 'UNPROCESSABLE_CONTENT',
+      message: 'saldo_disponivel_insuficiente',
     });
+
+    await novoPresente(3000);
+    const b = await solicitar();
+    expect(b).toMatchObject({ amountCents: 3000, numLancamentos: 1 });
+    expect(b.idRepasse).not.toBe(a.idRepasse);
+
+    const { movimentacoes } = await rig.caller.recebedor.listMovimentacoes({
+      idCampanha: rig.idCampanha,
+    });
+    expect(movimentacoes).toHaveLength(2);
+    for (const [pedido, valorCents] of [
+      [a, 4500],
+      [b, 3000],
+    ] as const) {
+      expect(movimentacoes.find((m) => m.idRepasse === pedido.idRepasse)).toMatchObject({
+        valorCents,
+        quantidade: 1,
+        estado: 'aguardando_aprovacao',
+      });
+    }
+    const resumo = await rig.caller.recebedor.extrato.summary({ idCampanha: rig.idCampanha });
+    expect(resumo).toMatchObject({ aguardandoAprovacaoCents: 7500, saldoDisponivelCents: 0 });
   });
 
   it('anonymous caller → UNAUTHORIZED (auth gating applies to mutation too)', async () => {

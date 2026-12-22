@@ -491,6 +491,12 @@ describe('Migration round-trip', () => {
         }>`SELECT count(*)::int AS n FROM pg_indexes WHERE indexname = ${nome}`.execute(db)
       ).rows[0]?.n === 1;
 
+    // 089 repasses_multiplos_solicitados (aperture-vigbl): down restores the
+    // one-pending-per-campanha index and drops the positive-amount CHECK.
+    expect(await indice('repasses_um_solicitado_por_campanha')).toBe(false);
+    expect((await migrator.migrateDown()).error).toBeUndefined();
+    expect(await indice('repasses_um_solicitado_por_campanha')).toBe(true);
+
     // 088 sugestoes: additive queue, down drops only the new table/index.
     expect(await listTableNames(db)).toContain('sugestoes');
     expect(await indice('sugestoes_criada_em_idx')).toBe(true);

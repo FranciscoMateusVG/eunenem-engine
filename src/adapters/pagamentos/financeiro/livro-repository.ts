@@ -162,18 +162,14 @@ export interface LivroFinanceiroRepository {
    *   4. INSERT the repasse + UPDATE lançamentos SET id_repasse = repasse.id
    *      WHERE id IN (locked set).
    *
-   * Concurrency invariant: at most ONE pending repasse per campanha.
-   * Enforced at two layers:
-   *   - postgres: unique partial index
-   *     `repasses_um_solicitado_por_campanha ON (id_campanha) WHERE status='solicitado'`.
-   *     A concurrent INSERT racing past the row lock surfaces 23505;
-   *     the adapter translates to `FinanceiroRepasseJaPendenteError`.
-   *   - memory: preflight scan over the in-memory map.
+   * Concurrency invariant (aperture-vigbl): a campanha may have several
+   * pending repasses, but each lançamento belongs to at most ONE live repasse
+   * — only rows with `id_repasse IS NULL` are claimed. Of two concurrent
+   * solicitações over the same balance, one claims it and the other throws.
    *
    * Throws:
-   *   - `FinanceiroSaldoDisponivelInsuficienteError` when the locked set
-   *     is empty (caller decides; use-case currently throws on empty).
-   *   - `FinanceiroRepasseJaPendenteError` on the unique-index violation.
+   *   - `FinanceiroSaldoDisponivelInsuficienteError` when nothing is left to
+   *     claim; no repasse is persisted.
    *
    * Returns the persisted `RepasseRecebedor` (with the snapshotted
    * `amountCents` and `solicitadoEm`).
