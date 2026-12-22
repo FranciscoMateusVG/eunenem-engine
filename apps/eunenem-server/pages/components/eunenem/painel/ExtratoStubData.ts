@@ -308,19 +308,26 @@ export function useStubSolicitarTransferencia(opts: {
   onSuccess: (result: SolicitarTransferenciaResult) => void;
 }): SolicitarTransferenciaState {
   const utils = trpc.useUtils();
+  const atualizarExtrato = () =>
+    Promise.all([
+      utils.recebedor.extrato.summary.invalidate(),
+      utils.recebedor.extrato.list.invalidate(),
+      utils.recebedor.listMovimentacoes.invalidate(),
+    ]);
   const mutation = trpc.recebedor.transferencia.solicitar.useMutation({
     onSuccess: async (result) => {
       // Refresh the data the operator just changed. Invalidate before the
       // consumer-onSuccess so re-renders pick up fresh queries.
-      await Promise.all([
-        utils.recebedor.extrato.summary.invalidate(),
-        utils.recebedor.extrato.list.invalidate(),
-      ]);
+      await atualizarExtrato();
       opts.onSuccess(result);
+    },
+    // aperture-vigbl — a refused request usually means the balance on screen is
+    // old (repeated click, another tab): show the current one.
+    onError: () => {
+      void atualizarExtrato();
     },
   });
   // Discriminate domain errors per the locked contract:
-  //   CONFLICT + 'repasse_ja_pendente'        → button disabled + label
   //   UNPROCESSABLE_CONTENT + 'saldo_insuf…'  → button disabled + label
   //   else (BAD_REQUEST / UNAUTHORIZED / etc.) → generic operator label
   const error: { code: string; message: string } | null =

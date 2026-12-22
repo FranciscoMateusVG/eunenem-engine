@@ -6,6 +6,7 @@ import type {
 import {
   adaptSummary,
   awaitingReleaseSummaryLabel,
+  formatSolicitarError,
   movementRowViewModel,
   movementStateLabel,
   pendingTransferSummaryLabel,
@@ -122,6 +123,18 @@ describe('withdrawal statement UI projection', () => {
     expect(view.statusLabel).toBe(label);
     expect(view.requestedLabel).toBe('solicitada 07/09');
     expect(view.requestedLabel).not.toContain(':');
+  });
+
+  it('explains a repeated request instead of a generic failure (aperture-vigbl)', () => {
+    expect(
+      formatSolicitarError({
+        code: 'UNPROCESSABLE_CONTENT',
+        message: 'saldo_disponivel_insuficiente',
+      }),
+    ).toMatch(/não há saldo novo para transferir.*já solicitou/);
+    expect(formatSolicitarError({ code: 'BAD_REQUEST', message: 'x' })).toBe(
+      'não foi possível solicitar',
+    );
   });
 
   it('renders bank handoff as complete for the platform without a settlement timestamp', () => {

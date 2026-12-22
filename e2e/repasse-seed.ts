@@ -270,6 +270,29 @@ export async function seedSolicitadoRepasse(
   return { idRepasse, idLancamento: lancamento.id as unknown as string };
 }
 
+/** Seed one released, unclaimed gift: it adds `amountCents` to the disponível balance. */
+export async function seedPresenteDisponivel(
+  db: Database,
+  args: { idCampanha: string; amountCents: number },
+): Promise<string> {
+  const lancamento = {
+    ...makeClaimedLancamento({ ...args, idRepasse: '' }),
+    idRepasse: null,
+  };
+  await seedLancamentoParents(db, [lancamento]);
+  await patchComposition(db, {
+    idItemPagamento: lancamento.idItemPagamento as unknown as string,
+    idPagamento: lancamento.idPagamento as unknown as string,
+    amountCents: args.amountCents,
+  });
+  await sql`
+    UPDATE pagamentos SET intencao_balance_transaction_available_on = ${T0}
+    WHERE id = ${lancamento.idPagamento}
+  `.execute(db);
+  await new LivroFinanceiroRepositoryPostgres(db).saveLancamentos([lancamento]);
+  return lancamento.id as unknown as string;
+}
+
 export interface SeededCandidate {
   codigoSolicitacao: string;
   valorCents: number;

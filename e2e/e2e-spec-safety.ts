@@ -128,6 +128,11 @@ export const E2E_SPEC_SAFETY = [
     capability: 'Approves, retries, and manually settles real PIX payouts.',
   },
   { file: 'slug-isolation-gate.spec.ts', safety: 'non-payment' },
+  {
+    file: 'vigbl-segundo-resgate.spec.ts',
+    safety: 'money-movement',
+    capability: 'Requests owner payouts; local synthetic fixtures only.',
+  },
   { file: 'visitor-gift-sorting.spec.ts', safety: 'non-payment' },
   {
     file: 'stripe-webhook-cartao.spec.ts',

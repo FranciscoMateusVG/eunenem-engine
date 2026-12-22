@@ -854,7 +854,6 @@ export { ArrecadacaoRecebedorAlteradoConcorrentementeError } from './errors/arre
 export { ArrecadacaoRecebedorJaExisteError } from './errors/arrecadacao/recebedor-ja-existe.error.js';
 // Plan 0016 Phase 2 (aperture-eg1s2): cart-multi-campanha error.
 export { CarrinhoMultiplasCampanhasError } from './errors/checkout/carrinho-multiplas-campanhas.error.js';
-export { FinanceiroRepasseJaPendenteError } from './errors/pagamentos/financeiro/repasse-ja-pendente.error.js';
 export { FinanceiroRepasseNaoEncontradoError } from './errors/pagamentos/financeiro/repasse-nao-encontrado.error.js';
 export { FinanceiroRepasseReenvioInelegivelError } from './errors/pagamentos/financeiro/repasse-reenvio-inelegivel.error.js';
 export { FinanceiroRepasseStatusInvalidoError } from './errors/pagamentos/financeiro/repasse-status-invalido.error.js';

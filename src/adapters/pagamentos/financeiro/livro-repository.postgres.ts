@@ -33,10 +33,10 @@ import type {
   IdRepasse,
 } from '../../../domain/pagamentos/financeiro/value-objects/ids.js';
 import { FinanceiroPagamentoJaRegistradoError } from '../../../errors/pagamentos/financeiro/pagamento-ja-registrado.error.js';
-import { FinanceiroRepasseJaPendenteError } from '../../../errors/pagamentos/financeiro/repasse-ja-pendente.error.js';
 import { FinanceiroRepasseNaoEncontradoError } from '../../../errors/pagamentos/financeiro/repasse-nao-encontrado.error.js';
 import { FinanceiroRepasseReenvioInelegivelError } from '../../../errors/pagamentos/financeiro/repasse-reenvio-inelegivel.error.js';
 import { FinanceiroRepasseStatusInvalidoError } from '../../../errors/pagamentos/financeiro/repasse-status-invalido.error.js';
+import { FinanceiroSaldoDisponivelInsuficienteError } from '../../../errors/pagamentos/financeiro/saldo-disponivel-insuficiente.error.js';
 import type { RecebedorRepository } from '../../arrecadacao/recebedor-repository.js';
 import type { Database } from '../../database.js';
 import {
@@ -127,12 +127,6 @@ export function predicadoLancamentoDisponivel(now: Date): RawBuilder<boolean> {
  * preserves the pre-0016 retry-shape semantics.
  */
 const UNIQUE_ITEM_TIPO = 'lancamentos_financeiros_id_item_pagamento_tipo_uniq';
-/**
- * aperture-s03dr / migration 021. Unique partial index name used to
- * surface FinanceiroRepasseJaPendenteError on the concurrent-solicitação
- * race (two requests for the same campanha; one wins, one hits 23505).
- */
-const UNIQUE_REPASSE_PENDENTE_POR_CAMPANHA = 'repasses_um_solicitado_por_campanha';
 
 interface PostgresError {
   readonly code?: string;
@@ -693,9 +687,12 @@ export class LivroFinanceiroRepositoryPostgres implements LivroFinanceiroReposit
   /**
    * aperture-s03dr. Atomic solicitação: SELECT FOR UPDATE the eligible
    * lançamento set, compute the amountCents SUM, INSERT the repasse,
-   * UPDATE lançamentos SET id_repasse — all inside one transaction. The
-   * unique partial index serializes concurrent solicitações on the same
-   * campanha; the 23505 catch translates to FinanceiroRepasseJaPendenteError.
+   * UPDATE lançamentos SET id_repasse — all inside one transaction.
+   *
+   * aperture-vigbl: a campanha may have several `solicitado` repasses. What
+   * keeps a gift in exactly one of them is its `id_repasse` stamp: concurrent
+   * solicitações serialize on the payment locks + row locks, and the loser
+   * finds nothing left to claim (FinanceiroSaldoDisponivelInsuficienteError).
    */
   async solicitarRepasseTransaction(input: {
     readonly idCampanha: IdCampanha;
@@ -720,10 +717,9 @@ export class LivroFinanceiroRepositoryPostgres implements LivroFinanceiroReposit
               tx,
               paymentRows.rows.map((p) => p.id),
             );
-            // 1. SELECT FOR UPDATE on the eligible set. The lock here +
-            //    the unique partial index on (id_campanha) WHERE
-            //    status='solicitado' jointly serialize concurrent
-            //    solicitações on the same campanha.
+            // 1. SELECT FOR UPDATE on the eligible set. Rows claimed by a
+            //    concurrent solicitação no longer match the predicate once
+            //    these locks are granted.
             const lockedRows = (await sql<LancamentoRow>`
               SELECT l.*
                 FROM lancamentos_financeiros l
@@ -735,6 +731,9 @@ export class LivroFinanceiroRepositoryPostgres implements LivroFinanceiroReposit
 
             const claimed = lockedRows.rows.map(lancamentoFromRow);
             const amountCents = claimed.reduce((sum, l) => sum + l.amountCents, 0);
+            if (amountCents <= 0) {
+              throw new FinanceiroSaldoDisponivelInsuficienteError(input.idCampanha, 0, 0);
+            }
 
             // 2. Build + INSERT the repasse.
             const repasse = criarRepasseRecebedorSolicitado(
@@ -748,14 +747,21 @@ export class LivroFinanceiroRepositoryPostgres implements LivroFinanceiroReposit
 
             await tx.insertInto('repasses_recebedor').values(rowFromRepasse(repasse)).execute();
 
-            // 3. Stamp id_repasse on the claimed rows.
+            // 3. Stamp id_repasse on the claimed rows. Every selected row must
+            //    be stamped, otherwise the repasse would be worth more than its
+            //    gifts: throwing rolls the whole solicitação back.
             const idsLancamentosClaimados = claimed.map((l) => l.id);
-            if (idsLancamentosClaimados.length > 0) {
-              await sql`
-                UPDATE lancamentos_financeiros
-                  SET id_repasse = ${repasse.id}
-                  WHERE id = ANY(${[...idsLancamentosClaimados]}::uuid[])
-              `.execute(tx);
+            const stamp = await sql`
+              UPDATE lancamentos_financeiros
+                SET id_repasse = ${repasse.id}
+                WHERE id = ANY(${[...idsLancamentosClaimados]}::uuid[])
+                  AND id_repasse IS NULL
+            `.execute(tx);
+            const carimbados = Number(stamp.numAffectedRows ?? 0n);
+            if (carimbados !== idsLancamentosClaimados.length) {
+              throw new Error(
+                `Repasse ${repasse.id}: ${carimbados} de ${idsLancamentosClaimados.length} lancamentos carimbados.`,
+              );
             }
 
             return { repasse, idsLancamentosClaimados };
@@ -764,13 +770,6 @@ export class LivroFinanceiroRepositoryPostgres implements LivroFinanceiroReposit
           span.setStatus({ code: SpanStatusCode.OK });
           return result;
         } catch (error: unknown) {
-          // 23505 on the unique partial index → FinanceiroRepasseJaPendenteError.
-          if (isUniqueViolation(error, UNIQUE_REPASSE_PENDENTE_POR_CAMPANHA)) {
-            const typed = new FinanceiroRepasseJaPendenteError(input.idCampanha);
-            span.recordException(typed);
-            span.setStatus({ code: SpanStatusCode.ERROR });
-            throw typed;
-          }
           span.recordException(error as Error);
           span.setStatus({ code: SpanStatusCode.ERROR });
           throw error;

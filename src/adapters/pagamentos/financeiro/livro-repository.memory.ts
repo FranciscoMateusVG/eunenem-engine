@@ -27,10 +27,10 @@ import type {
   IdRepasse,
 } from '../../../domain/pagamentos/financeiro/value-objects/ids.js';
 import { FinanceiroPagamentoJaRegistradoError } from '../../../errors/pagamentos/financeiro/pagamento-ja-registrado.error.js';
-import { FinanceiroRepasseJaPendenteError } from '../../../errors/pagamentos/financeiro/repasse-ja-pendente.error.js';
 import { FinanceiroRepasseNaoEncontradoError } from '../../../errors/pagamentos/financeiro/repasse-nao-encontrado.error.js';
 import { FinanceiroRepasseReenvioInelegivelError } from '../../../errors/pagamentos/financeiro/repasse-reenvio-inelegivel.error.js';
 import { FinanceiroRepasseStatusInvalidoError } from '../../../errors/pagamentos/financeiro/repasse-status-invalido.error.js';
+import { FinanceiroSaldoDisponivelInsuficienteError } from '../../../errors/pagamentos/financeiro/saldo-disponivel-insuficiente.error.js';
 import type { RecebedorRepository } from '../../arrecadacao/recebedor-repository.js';
 import { PaymentMoneyMovementMemoryCoordinator } from '../payment-money-movement-lock.memory.js';
 import type { PagamentoRepository } from '../repository.js';
@@ -657,21 +657,27 @@ export class LivroFinanceiroRepositoryMemory implements LivroFinanceiroRepositor
       async (span) => {
         span.setAttributes({ ...DB_ATTRS, 'db.operation.name': 'INSERT' });
         try {
-          // Unique-pending-per-campanha guard.
-          for (const r of this.repasses.values()) {
-            if (r.idCampanha === input.idCampanha && r.status === 'solicitado') {
-              throw new FinanceiroRepasseJaPendenteError(input.idCampanha);
-            }
-          }
-
-          // Re-scan eligibility under the (logical) lock — same predicate
-          // as findLancamentosDisponiveisByIdCampanha.
-          const eligible = await this.findLancamentosDisponiveisByIdCampanha(
+          // Re-scan eligibility — same predicate as
+          // findLancamentosDisponiveisByIdCampanha.
+          const candidates = await this.findLancamentosDisponiveisByIdCampanha(
             input.idCampanha,
             input.now,
           );
 
+          // The scan awaits, so a concurrent solicitação may have claimed some
+          // candidates meanwhile. Re-read the current rows; from here to the
+          // return there is no await, which makes the claim atomic.
+          const eligible = candidates.flatMap((candidate) => {
+            const current = this.lancamentos.get(candidate.id);
+            return current && this.isLancamentoDisponivelParaRepasse(current, input.idCampanha)
+              ? [current]
+              : [];
+          });
+
           const amountCents = eligible.reduce((sum, l) => sum + l.amountCents, 0);
+          if (amountCents <= 0) {
+            throw new FinanceiroSaldoDisponivelInsuficienteError(input.idCampanha, 0, 0);
+          }
 
           const repasse = criarRepasseRecebedorSolicitado(
             {

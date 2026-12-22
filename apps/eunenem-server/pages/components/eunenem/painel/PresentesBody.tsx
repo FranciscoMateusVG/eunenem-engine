@@ -115,8 +115,6 @@ import { useAcessoCampanha } from "./useAcessoCampanha";
  *   deliberately lean. Mirrored from RepasseLancamentoDetail discipline.)
  *
  * Errors on solicitar (per Rex's confirmation):
- *   TRPCError code='CONFLICT'                + message='repasse_ja_pendente'
- *     → button disabled, label "transferência já solicitada"
  *   TRPCError code='UNPROCESSABLE_CONTENT'   + message='saldo_disponivel_insuficiente'
  *     → button disabled, label "sem saldo disponível"
  *   Other code='BAD_REQUEST'                  → generic error toast
@@ -792,8 +790,7 @@ function DetailDrawer({
 // → success message shown, recebedor.get invalidated → hasRecebedor flips
 // true → THIS component re-renders into the plain confirm branch below, so
 // the admin explicitly confirms the transfer as a separate step (no
-// auto-chained solicitar — that could hit a stale "já solicitada" state and
-// hid the cadastro's own success). Both branches share the same modal
+// auto-chained solicitar — that hid the cadastro's own success). Both branches share the same modal
 // chrome (header / scrim / close button); only the body swaps.
 function TransferModal({
   open,
@@ -895,15 +892,13 @@ function TransferModal({
   };
 
   // Discriminate domain errors per Rex's locked contract.
-  // - CONFLICT + 'repasse_ja_pendente'         → "transferência já solicitada"
-  // - UNPROCESSABLE_CONTENT + 'saldo_…insuficiente' → "sem saldo disponível"
+  // - UNPROCESSABLE_CONTENT + 'saldo_…insuficiente' → nothing left to request
   // - else                                    → generic message
   const errorLabel = solicitarState.error
     ? formatSolicitarError(solicitarState.error)
     : null;
   const isBlocking =
-    errorLabel === "transferência já solicitada" ||
-    errorLabel === "sem saldo disponível";
+    solicitarState.error !== null && isSemSaldoError(solicitarState.error);
 
   return (
     <>
@@ -999,7 +994,7 @@ function TransferModal({
             {solicitarState.isPending
               ? "solicitando…"
               : isBlocking
-                ? errorLabel
+                ? "sem saldo disponível"
                 : "confirmar transferência"}
           </button>
         </div>
@@ -1073,8 +1068,7 @@ function TransferOnboardingModal({
   // confirm-amount body (same modal, different branch) — the admin then
   // explicitly confirms the transfer themselves instead of it firing
   // automatically. Previously this chained straight into
-  // solicitarState.mutate(), which could hit a stale "transferência já
-  // solicitada" state and left the cadastro success invisible.
+  // solicitarState.mutate(), which left the cadastro success invisible.
   const utils = trpc.useUtils();
   const criarRecebedor = trpc.recebedor.criar.useMutation({
     onSuccess: () => {
@@ -1489,21 +1483,21 @@ function maskPhoneInline(s: string): string {
 
 /**
  * Map TRPCClientError-shape to operator-facing label. Per Rex's contract:
- *   - CONFLICT + message='repasse_ja_pendente'         → "transferência já solicitada"
- *   - UNPROCESSABLE_CONTENT + 'saldo_…insuficiente'    → "sem saldo disponível"
+ *   - UNPROCESSABLE_CONTENT + 'saldo_…insuficiente'    → nothing left to request
+ *     (repeated click, or another tab/member already requested this balance)
  *   - else                                              → "não foi possível solicitar"
  */
-function formatSolicitarError(err: { code: string; message: string }): string {
-  if (err.code === "CONFLICT" && err.message === "repasse_ja_pendente") {
-    return "transferência já solicitada";
-  }
-  if (
+function isSemSaldoError(err: { code: string; message: string }): boolean {
+  return (
     err.code === "UNPROCESSABLE_CONTENT" &&
     err.message === "saldo_disponivel_insuficiente"
-  ) {
-    return "sem saldo disponível";
-  }
-  return "não foi possível solicitar";
+  );
+}
+
+export function formatSolicitarError(err: { code: string; message: string }): string {
+  return isSemSaldoError(err)
+    ? "não há saldo novo para transferir. se você já solicitou, o pedido está em “resgatado → ver detalhes”"
+    : "não foi possível solicitar";
 }
 
 // ── Resgatado modal (all outgoing movements) ─────────────────────────────────

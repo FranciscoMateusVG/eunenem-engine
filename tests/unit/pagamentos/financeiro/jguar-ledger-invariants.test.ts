@@ -25,6 +25,7 @@ import type { RepasseJobEnqueuer } from '../../../../src/adapters/pagamentos/tra
 import type { TransferenciaProviderFakeOptions } from '../../../../src/adapters/pagamentos/transferencia-provider.fake.js';
 import { TransferenciaProviderFake } from '../../../../src/adapters/pagamentos/transferencia-provider.fake.js';
 import { criarRecebedorInicial } from '../../../../src/domain/arrecadacao/entities/recebedor.js';
+import { FinanceiroSaldoDisponivelInsuficienteError } from '../../../../src/errors/pagamentos/financeiro/saldo-disponivel-insuficiente.error.js';
 import { NoopLogger } from '../../../../src/observability/noop-logger.js';
 import { noopTracer } from '../../../../src/observability/tracer.js';
 import { gerarTransferReferencia } from '../../../../src/use-cases/pagamentos/financeiro/aprovar-repasse-recebedor.js';
@@ -353,14 +354,15 @@ describe('solicitar eligibility — claimed lançamentos are excluded in every i
     // A fresh solicitar while the falhou repasse holds the claim sweeps
     // NOTHING — the funds are not double-claimable.
     const novoId = randomUUID();
-    const novo = await rig.livro.solicitarRepasseTransaction({
-      idCampanha: rig.idCampanha as never,
-      idRepasse: novoId as never,
-      solicitadoEm: T2,
-      now: T2,
-    });
-    expect(novo.idsLancamentosClaimados).toHaveLength(0);
-    expect(novo.repasse.amountCents).toBe(0);
+    await expect(
+      rig.livro.solicitarRepasseTransaction({
+        idCampanha: rig.idCampanha as never,
+        idRepasse: novoId as never,
+        solicitadoEm: T2,
+        now: T2,
+      }),
+    ).rejects.toBeInstanceOf(FinanceiroSaldoDisponivelInsuficienteError);
+    expect(await rig.livro.findRepasseById(novoId as never)).toBeUndefined();
 
     // The original claim is untouched by the new solicitar.
     const originais = await rig.livro.findLancamentosByIdRepasse(idRepasse as never);
