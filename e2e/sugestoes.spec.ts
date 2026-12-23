@@ -8,11 +8,11 @@ test.skip(!classifyTarget(process.env.E2E_BASE_URL).isLocal, 'Suggestion fixture
 
 test('visitor sees sign-in requirement from the footer', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('button', { name: 'Enviar sugestão', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: 'Caixinha de sugestões' });
+  await page.getByRole('button', { name: 'Críticas e sugestões', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Críticas e Sugestões' });
   await expect(dialog.getByText('Entre na sua conta', { exact: false })).toBeVisible();
-  await expect(dialog.getByLabel('Sua sugestão')).toHaveCount(0);
-  await dialog.getByRole('button', { name: 'Fechar sugestões' }).click();
+  await expect(dialog.getByLabel('Sua mensagem para a EuNeném')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Fechar críticas e sugestões' }).click();
   await expect(dialog).not.toBeVisible();
 });
 
@@ -40,17 +40,24 @@ test('mobile suggestion → admin reads and marks it read', async ({
   const contexto = `/painel/${seededData.slug}`;
   await page.goto(contexto);
   await expect(
-    page.locator('header.painel-topbar').getByRole('button', { name: 'Enviar sugestão' }),
+    page.locator('header.painel-topbar').getByRole('button', { name: 'Críticas e sugestões' }),
   ).toHaveCount(0);
-  const row = page.locator('#painel-group-conta').getByRole('button', { name: /enviar sugestão/i });
-  await expect(row).toContainText('Conte o que você gostaria de ver no EuNeném');
+  const row = page
+    .locator('#painel-group-conta')
+    .getByRole('button', { name: /críticas e sugestões/i });
+  await expect(row).toContainText('Conte para a equipe da EuNeném o que melhorar');
   await row.click();
-  const dialog = page.getByRole('dialog', { name: 'Caixinha de sugestões' });
+  const dialog = page.getByRole('dialog', { name: 'Críticas e Sugestões' });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Enviar sugestão', exact: true })).toBeDisabled();
-  await dialog.getByLabel('Sua sugestão').fill(texto);
-  await dialog.getByRole('button', { name: 'Enviar sugestão', exact: true }).click();
-  await expect(dialog.getByRole('status')).toContainText('Sua sugestão foi enviada');
+  await expect(
+    dialog.getByRole('button', { name: 'Enviar para a EuNeném', exact: true }),
+  ).toBeDisabled();
+  await expect(dialog).toContainText('Seus convidados não veem esta mensagem.');
+  await dialog.getByLabel('Sua mensagem para a EuNeném').fill(texto);
+  await dialog.getByRole('button', { name: 'Enviar para a EuNeném', exact: true }).click();
+  await expect(dialog.getByRole('status')).toContainText(
+    'Obrigada! Sua mensagem foi enviada para a equipe da EuNeném.',
+  );
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
@@ -60,22 +67,23 @@ test('mobile suggestion → admin reads and marks it read', async ({
   // the campaigns list closes with its own entry to the same modal (390px).
   await page.goto('/campanhas');
   await expect(
-    page.locator('header.painel-topbar').getByRole('button', { name: 'Enviar sugestão' }),
+    page.locator('header.painel-topbar').getByRole('button', { name: 'Críticas e sugestões' }),
   ).toHaveCount(0);
   const entrada = page.getByTestId('campanhas-sugestao');
-  await expect(entrada).toContainText('tem uma ideia pra gente?');
-  await entrada.getByRole('button', { name: 'Enviar sugestão', exact: true }).click();
-  const dialogCampanhas = page.getByRole('dialog', { name: 'Caixinha de sugestões' });
+  await expect(entrada).toContainText('tem uma crítica ou ideia para a EuNeném?');
+  await entrada.getByRole('button', { name: 'Críticas e sugestões', exact: true }).click();
+  const dialogCampanhas = page.getByRole('dialog', { name: 'Críticas e Sugestões' });
   await expect(dialogCampanhas).toBeVisible();
-  await expect(dialogCampanhas.getByLabel('Sua sugestão')).toBeVisible();
+  await expect(dialogCampanhas.getByLabel('Sua mensagem para a EuNeném')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(
     true,
   );
-  await dialogCampanhas.getByRole('button', { name: 'Fechar sugestões' }).click();
+  await dialogCampanhas.getByRole('button', { name: 'Fechar críticas e sugestões' }).click();
   await expect(dialogCampanhas).not.toBeVisible();
 
   await admin.setViewportSize({ width: 390, height: 844 });
   await admin.goto('/admin/sugestoes');
+  await expect(admin.getByRole('heading', { name: 'Críticas e Sugestões' })).toBeVisible();
   const item = admin.getByRole('listitem').filter({ hasText: texto });
   await expect(item).toContainText(seededData.email);
   await expect(item).toContainText(contexto);

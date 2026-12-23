@@ -332,7 +332,7 @@ export function CampanhasPage() {
          *  no longer carries it (PR #332), so a discreet line closes the
          *  list. Same shared modal as the footer and the painel row. */}
         <div className="camp-sugestao" data-testid="campanhas-sugestao">
-          <span className="camp-sugestao-lbl">tem uma ideia pra gente? ♡</span>
+          <span className="camp-sugestao-lbl">tem uma crítica ou ideia para a EuNeném? ♡</span>
           <SuggestionButton className="camp-sugestao-btn" />
         </div>
       </main>

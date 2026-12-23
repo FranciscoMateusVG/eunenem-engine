@@ -1283,7 +1283,7 @@ h4 {
   text-decoration: none;
   color: inherit;
 }
-/* "enviar sugestão" row is a <button> (opens the suggestion modal) —
+/* "críticas e sugestões" row is a <button> (opens the suggestion modal) —
  * reset UA button chrome so it matches the anchor rows. */
 button.painel-row {
   width: 100%;
@@ -6959,7 +6959,7 @@ button.painel-topbar-link:hover {
   transform: rotate(-1deg);
 }
 
-/* Discreet "enviar sugestão" line closing the list (no footer on /campanhas). */
+/* Discreet "críticas e sugestões" line closing the list (no footer on /campanhas). */
 .camp-sugestao {
   display: flex;
   flex-wrap: wrap;

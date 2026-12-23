@@ -275,12 +275,12 @@ export function buildPainelMenu(
           variant: null,
           icon: "phone",
         },
-        // Caixinha de sugestões — opens the shared suggestion modal (no href;
+        // Críticas e sugestões (to the EuNeném team) — opens the shared suggestion modal (no href;
         // PainelMenuRow renders this id as a button, see PainelSuggestionRow).
         {
           id: "sugestao",
-          label: "enviar sugestão",
-          sub: "Conte o que você gostaria de ver no EuNeném",
+          label: "críticas e sugestões",
+          sub: "Conte para a equipe da EuNeném o que melhorar",
           variant: null,
           icon: "lightbulb",
         },
