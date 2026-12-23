@@ -12,7 +12,7 @@ const { renderToStaticMarkup } = appRequire('react-dom/server');
 describe('suggestion entry point', () => {
   it('renders without auth/query providers and does not inject closed form copy', () => {
     const html = renderToStaticMarkup(createElement(SuggestionButton));
-    expect(html).toContain('Enviar sugestão');
+    expect(html).toContain('Críticas e sugestões');
     expect(html).not.toContain('dados bancários');
     expect(html).not.toContain('<textarea');
   });
@@ -27,8 +27,8 @@ describe('painel "Sua página & Conta" suggestion row', () => {
     const ids = conta?.items.map((i) => i.id) ?? [];
     expect(ids.slice(-2)).toEqual(['suporte', 'sugestao']);
     expect(conta?.items.at(-1)).toMatchObject({
-      label: 'enviar sugestão',
-      sub: 'Conte o que você gostaria de ver no EuNeném',
+      label: 'críticas e sugestões',
+      sub: 'Conte para a equipe da EuNeném o que melhorar',
       icon: 'lightbulb',
     });
   });
@@ -56,6 +56,7 @@ describe('/campanhas suggestion entry', () => {
     expect(page).toMatch(
       /import \{ SuggestionButton \} from '\.\/components\/eunenem\/SuggestionButton\.js'/,
     );
+    expect(page).toContain('tem uma crítica ou ideia para a EuNeném? ♡');
     expect(page).toMatch(/data-testid="campanhas-sugestao"[\s\S]*?<SuggestionButton\b/);
   });
 });

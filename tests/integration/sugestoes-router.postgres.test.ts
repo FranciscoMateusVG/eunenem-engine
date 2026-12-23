@@ -62,7 +62,10 @@ describe('suggestions — real router, session adapter and Postgres', () => {
   it('requires session for submission and admin session for list/read mutations', async () => {
     await expect(
       caller(false, false).sugestoes.enviar({ texto: 'Minha ideia', contexto: '/' }),
-    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message: 'Entre na sua conta para enviar uma crítica ou sugestão.',
+    });
     for (const [c, code] of [
       [caller(false, false), 'UNAUTHORIZED'],
       [caller(), 'FORBIDDEN'],

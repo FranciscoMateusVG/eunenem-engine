@@ -30,7 +30,7 @@ interface Props {
 }
 
 export function PainelMenuRow(props: Props) {
-  // The "enviar sugestão" row has no destination — it opens the shared
+  // The "críticas e sugestões" row has no destination — it opens the shared
   // suggestion modal in place, so it renders as a <button>, not an anchor.
   return props.item.id === "sugestao" ? (
     <PainelSuggestionRow item={props.item} />

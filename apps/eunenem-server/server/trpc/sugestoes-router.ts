@@ -21,7 +21,7 @@ export const sugestoesRouter = t.router({
       ({ usuario } = await resolverUsuarioAutenticado(ctx.deps, ctx.headers));
     } catch (error) {
       if (error instanceof SessaoNaoAutenticadaError) {
-        throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Entre na sua conta para enviar uma sugestão.' });
+        throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Entre na sua conta para enviar uma crítica ou sugestão.' });
       }
       throw error;
     }
